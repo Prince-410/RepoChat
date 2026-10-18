@@ -177,6 +177,19 @@ if (!env["GITHUB_CLIENT_ID"] || !env["GITHUB_CLIENT_SECRET"]) {
   skip("not configured - the public demo repository still works");
 } else ok("configured");
 
+// Optional PAT for local tooling. Not required by the app - a connected
+// session supplies its own token - but it gives these checks a real rate-limit
+// budget instead of the anonymous 60/hour.
+const githubToken = process.env.GITHUB_TOKEN ?? env["GITHUB_TOKEN"];
+if (githubToken) ok("GITHUB_TOKEN set - checks use an authenticated rate limit");
+else skip("GITHUB_TOKEN not set - checks use the anonymous 60/hour limit");
+
+const ghHeaders = {
+  Accept: "application/vnd.github+json",
+  "User-Agent": "RepoChat",
+  ...(githubToken ? { Authorization: `Bearer ${githubToken}` } : {}),
+};
+
 // ---------------------------------------------------------------------------
 section('Demo repository (the "Try a demo repo" button)');
 
@@ -186,7 +199,7 @@ if (!demo || !/^[^/\s]+\/[^/\s]+$/.test(demo)) {
 } else {
   try {
     const res = await fetch(`https://api.github.com/repos/${demo}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "RepoChat" },
+      headers: ghHeaders,
     });
     if (res.ok) {
       const repo = await res.json();
@@ -199,7 +212,7 @@ if (!demo || !/^[^/\s]+\/[^/\s]+$/.test(demo)) {
         await fetch(
           `https://api.github.com/repos/${demo}/git/trees/${repo.default_branch}?recursive=1`,
           {
-            headers: { Accept: "application/vnd.github+json", "User-Agent": "RepoChat" },
+            headers: ghHeaders,
           },
         )
       ).json();
@@ -240,7 +253,13 @@ if (!demo || !/^[^/\s]+\/[^/\s]+$/.test(demo)) {
     } else if (res.status === 404) {
       bad(`${demo} does not exist on GitHub - the demo button would always 404`);
     } else if (res.status === 403) {
-      bad(`${demo} returned 403 - unauthenticated GitHub access is rate limited, retry later`);
+      // Transient, and not a configuration problem. A warning keeps this
+      // distinguishable from a genuinely wrong GITHUB_DEMO_REPO.
+      console.log(
+        "  WARN  GitHub returned 403 - the anonymous rate limit is exhausted, so this check\n" +
+          "        could not run. That is not a misconfiguration; retry later, or set\n" +
+          "        GITHUB_TOKEN to check with an authenticated budget.",
+      );
     } else {
       bad(`${demo} returned HTTP ${res.status}`);
     }

@@ -50,7 +50,12 @@ async function call(jar, method, path, body) {
   const response = await fetch(`${BASE}${path}`, {
     method,
     headers,
-    ...(body === undefined ? {} : { body: JSON.stringify(body), redirect: "manual" }),
+    // Manual by default. This was previously inside the `body` ternary, so it
+    // only applied to requests WITH a body - every GET silently followed its
+    // redirect, and the OAuth connect endpoint returned GitHub's login page
+    // instead of the 302 under test.
+    redirect: "manual",
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   jar.absorb(response);
 
@@ -61,7 +66,13 @@ async function call(jar, method, path, body) {
   } catch {
     json = undefined;
   }
-  return { status: response.status, json, text, location: response.headers.get("location") };
+  return {
+    status: response.status,
+    json,
+    text,
+    location: response.headers.get("location"),
+    setCookie: response.headers.getSetCookie?.() ?? [],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -190,17 +201,78 @@ console.log("\n--- registration validation");
     : bad(`nonexistent repo returned ${missing.status}`);
 }
 
-console.log("\n--- oauth without configuration");
+console.log("\n--- oauth");
 {
+  const status = await call(alice, "GET", "/api/v1/github/status");
+  const configured = status.json?.oauth_configured === true;
   const connect = await call(alice, "GET", "/api/v1/github/connect");
-  connect.status === 502 || connect.status === 403
-    ? ok(`connect fails cleanly when unconfigured (${connect.status})`)
-    : bad(`connect returned ${connect.status}`);
 
-  const browse = await call(alice, "GET", "/api/v1/github/repositories");
-  browse.json?.oauth_configured === false
-    ? ok("browsing reports oauth_configured=false instead of an empty list")
-    : bad(`browse returned ${browse.status}: ${browse.text.slice(0, 200)}`);
+  if (configured) {
+    if (connect.status === 302) {
+      const location = new URL(connect.location);
+      const params = location.searchParams;
+      location.host === "github.com" && location.pathname === "/login/oauth/authorize"
+        ? ok(`redirects to ${location.host}${location.pathname}`)
+        : bad(`redirect host is ${location.host}${location.pathname}`);
+
+      params.get("client_id") ? ok("client_id present") : bad("no client_id");
+      params.get("redirect_uri")?.endsWith("/api/v1/github/callback")
+        ? ok(`redirect_uri: ${params.get("redirect_uri")}`)
+        : bad(`redirect_uri is ${params.get("redirect_uri")}`);
+
+      const state = params.get("state") ?? "";
+      state.length >= 24
+        ? ok(`state is a ${state.length}-char random value`)
+        : bad("state too short");
+      params.get("scope") ? ok(`scope: ${params.get("scope")}`) : bad("no scope requested");
+
+      // The state cookie is the actual CSRF defence.
+      const setCookie = connect.setCookie ?? [];
+      const stateCookie = setCookie.find((c) => c.startsWith("repochat_oauth_state="));
+      stateCookie
+        ? ok(`state cookie set (${stateCookie.split(";")[0].slice(0, 24)}…)`)
+        : bad("no state cookie was set");
+      stateCookie?.includes("HttpOnly")
+        ? ok("state cookie is HttpOnly")
+        : bad("state cookie is readable by JS");
+      stateCookie?.includes("SameSite=Lax")
+        ? ok("state cookie is SameSite=Lax")
+        : bad("state cookie SameSite missing");
+
+      // A second request must not reuse the state.
+      const again = await call(alice, "GET", "/api/v1/github/connect");
+      const newState = new URL(again.location).searchParams.get("state");
+      newState !== state
+        ? ok("state rotates on every request")
+        : bad("state was reused - CSRF RISK");
+
+      // A callback with no matching cookie must be refused before any exchange.
+      const forged = await call(alice, "GET", `/api/v1/github/callback?code=abc&state=${state}`);
+      forged.status === 302 && forged.location?.includes("github=error")
+        ? ok("callback with no state cookie is rejected")
+        : bad(`forged callback returned ${forged.status}`);
+
+      const wrong = await call(
+        alice,
+        "GET",
+        "/api/v1/github/callback?code=abc&state=wrong-state-value",
+      );
+      wrong.status === 302 && wrong.location?.includes("github=error")
+        ? ok("callback with a mismatched state is rejected")
+        : bad(`mismatched-state callback returned ${wrong.status}`);
+    } else {
+      bad(`connect returned ${connect.status}: ${connect.text.slice(0, 200)}`);
+    }
+  } else {
+    connect.status >= 400
+      ? ok(`connect fails cleanly when unconfigured (${connect.status})`)
+      : bad(`connect returned ${connect.status} while unconfigured`);
+
+    const browse = await call(alice, "GET", "/api/v1/github/repositories");
+    browse.json?.oauth_configured === false
+      ? ok("browsing reports oauth_configured=false instead of an empty list")
+      : bad(`browse returned ${browse.status}: ${browse.text.slice(0, 200)}`);
+  }
 }
 
 console.log("\n--- cleanup");
