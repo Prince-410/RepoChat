@@ -70,6 +70,20 @@ export interface GitHubRepositoryOption {
   pushed_at: string | null;
 }
 
+/**
+ * GitHub connection state.
+ *
+ * `oauth_configured` and `connect_url` are null when the OAuth app is not set
+ * up, which is how the UI knows to hide the "Connect GitHub" button rather than
+ * offering a link that would fail.
+ */
+export interface GitHubStatus {
+  connected: boolean;
+  login: string | null;
+  oauth_configured: boolean;
+  connect_url: string | null;
+}
+
 export interface TreeNode {
   name: string;
   path: string;
@@ -100,18 +114,29 @@ export interface Citation {
   language: string | null;
   description: string;
   snippet: string;
+  /** Repository coordinates, for a commit-pinned GitHub link. */
+  owner?: string;
+  repo?: string;
 }
 
+/**
+ * A verified answer.
+ *
+ * This is the *server's* view after verification, not the model's: citations
+ * name retrieved blocks that exist at `commit_sha`, and the snippet is the
+ * retrieved text rather than anything the model wrote.
+ *
+ * `rejected_citations` counts references the model invented. It is present
+ * when the answer came straight from the engine and absent when it was
+ * replayed from storage, so consumers must not depend on it.
+ */
 export interface Answer {
   answer: string;
   citations: Citation[];
   related_files: string[];
   follow_up_questions: string[];
   insufficient_evidence: boolean;
-  model: string;
-  provider: string;
-  commit_sha: string | null;
-  latency_ms: number | null;
+  rejected_citations?: number;
 }
 
 export interface StoredMessage {
@@ -162,6 +187,13 @@ export interface EvidenceScore {
   basis: "hybrid_retrieval";
 }
 
+/**
+ * A predefined codebase action.
+ *
+ * These are real operations run against the index, not canned prompts: each one
+ * goes through the same retrieval, generation and citation verification as a
+ * normal question.
+ */
 export type AskAction =
   | "explain_file"
   | "summarize_repository"
@@ -171,6 +203,14 @@ export type AskAction =
   | "find_api_endpoints"
   | "explain_data_flow"
   | "onboarding_guide";
+
+/** Metadata the engine reports alongside an answer, outside the answer itself. */
+export interface AnswerProvenance {
+  commit_sha: string | null;
+  model: string;
+  provider: string;
+  latency_ms: number;
+}
 
 // ---------------------------------------------------------------------------
 // Streaming

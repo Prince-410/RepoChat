@@ -109,8 +109,8 @@ docs/                             architecture, API, security, deployment
 | 2     | GitHub integration          | ✅ Complete                              |
 | 3     | Indexing pipeline           | ✅ Code complete, end-to-end run pending |
 | 4     | RAG and answer engine       | ✅ Code complete, end-to-end run pending |
-| 5     | Chat and UI wiring          | ⬜ Next                                  |
-| 6     | Security and reliability    | ⬜                                       |
+| 5     | Chat and UI wiring          | ✅ Complete                              |
+| 6     | Security and reliability    | ⬜ Next                                  |
 | 7     | Verification and deployment | ⬜                                       |
 
 ### Working today
@@ -172,12 +172,35 @@ docs/                             architecture, API, security, deployment
 - Repository content is fenced, labelled untrusted, and the system prompt
   instructs the model to analyse rather than obey it
 
+**Chat and UI (5)**
+
+- Conversations persist to the database, owned by the session rather than by a
+  GitHub identity, and every message records the repository, branch and commit
+  SHA it was answered from
+- Answers stream over SSE: `start → status → delta* → final → done`
+- **An interrupted stream is never saved as a complete answer.** It is recorded
+  as `interrupted` with whatever text arrived, and `answer` stays null, so a
+  reopened chat can tell "this is the answer" from "this got cut off"
+- Ownership is checked before the response headers are sent, so a foreign chat
+  is a 404 rather than a 200 whose body contains an error event
+- Eight codebase actions run the same retrieval and citation verification as a
+  normal question — they are real operations, not canned prompts
+- `src/lib/mock-data.ts` is **deleted**. Repositories, branches, chats,
+  statistics and the file tree all come from the API; the `setTimeout` that
+  simulated answering and syncing is gone
+- The Lovable design is unchanged. What changed is the data behind it: the hard
+  coded "94% confidence" badge is now an **evidence score** that says in a
+  tooltip that it measures retrieval relevance and is _not_ a probability the
+  answer is correct, and the landing page's preview panel states in the UI that
+  it illustrates the format rather than showing a fabricated answer
+
 ### Not working yet
 
-- **The UI is still entirely placeholder content** (`src/lib/mock-data.ts`):
-  fabricated repositories, chats, answers, citations, confidence scores, index
-  statistics and file tree, plus a `setTimeout` that simulates both answering
-  and syncing. It is removed in Phase 5. Nothing in it is real.
+- **End-to-end indexing and answering has not yet been observed against a live
+  index.** The pipeline runs — a background worker claimed a job, discovered
+  files and reached the embedding stage — but a complete run was blocked
+  mid-flight by the anonymous GitHub rate limit and a provider quota warning.
+  Phases 6 and 7 exist to close this.
 
 ## Known limitations
 
@@ -187,6 +210,12 @@ docs/                             architecture, API, security, deployment
   Connecting a GitHub account raises the limit to 5000/hour. `check:env`
   estimates the budget and fails if a repository would exceed it.
   Scaling fix, not yet built: fetch the repository tarball in one request.
+  Automated testing still spends the anonymous budget, so `npm run smoke:api`
+  skips the repository-dependent checks and says so rather than reporting a
+  pass it did not earn.
+- **The Google AI Studio free tier is quota-limited.** A probe embedding
+  succeeds, but a bulk indexing run hit `429 exceeded your current quota`
+  part-way through. A paid key, or a different provider, removes this.
 - Rate limiting is per-process, not distributed.
 - Symbol extraction is regex-based, not a parser. A wrong symbol name degrades a
   label; it cannot corrupt a citation, because citations come from verified line

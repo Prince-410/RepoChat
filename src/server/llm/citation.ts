@@ -47,6 +47,9 @@ export interface VerifiedCitation {
   language: string | null;
   description: string;
   snippet: string;
+  /** Repository coordinates, so the UI can build a commit-pinned GitHub link. */
+  owner: string;
+  repo: string;
 }
 
 export interface VerifiedAnswer {
@@ -104,7 +107,11 @@ export function extractJson(raw: string): string {
  * - A related file that is not among the retrieved paths is dropped.
  * - The snippet is the retrieved text, never anything the model wrote.
  */
-export function verifyAnswer(model: ModelAnswer, blocks: ContextBlock[]): VerifiedAnswer {
+export function verifyAnswer(
+  model: ModelAnswer,
+  blocks: ContextBlock[],
+  repository: { owner: string; repo: string },
+): VerifiedAnswer {
   const byId = new Map(blocks.map((block) => [`S${block.id}`, block]));
   const seen = new Set<string>();
   const citations: VerifiedCitation[] = [];
@@ -131,6 +138,8 @@ export function verifyAnswer(model: ModelAnswer, blocks: ContextBlock[]): Verifi
       language: block.language,
       description: citation.description.slice(0, 300),
       snippet: block.text.slice(0, SNIPPET_LIMIT),
+      owner: repository.owner,
+      repo: repository.repo,
     });
   }
 

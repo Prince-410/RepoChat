@@ -31,9 +31,11 @@ second language, and no second deployment.
 
 ## Why this shape
 
-The starting point was a TanStack Start app whose entire backend surface was
-`src/lib/mock-data.ts`. That already provided three things the spec asks a
-backend to provide, so a second service would have been pure duplication:
+The starting point was a TanStack Start app whose entire backend surface was a
+single placeholder module, `src/lib/mock-data.ts` — hard-coded repositories,
+chats, answers and citations, served by `setTimeout` in the route files. It has
+been deleted. What it sat on top of already provided three things the spec asks
+a backend to provide, so a second service would have been pure duplication:
 
 - a **server runtime** (Nitro) with request middleware and a CSRF layer already
   installed in `src/start.ts`
@@ -181,3 +183,58 @@ or source may contain text that looks like a system prompt; the ingestion and
 retrieval layers treat every retrieved string as an opaque value to be quoted,
 and the answer prompt delimits it explicitly. No repository code is ever
 executed, and no install script is ever run.
+
+Prior conversation turns are treated the same way: each is labelled as quoted
+data before it reaches the model, so an injection attempt in an earlier message
+is inert rather than being re-read as an instruction.
+
+## Answer streaming
+
+`streamAnswer` returns a `ReadableStream` that emits `start → status → delta* →
+final → done`, or `error` without `done`.
+
+Three decisions matter:
+
+**Ownership is checked before the headers are sent.** Once a stream starts the
+status is fixed at 200. Doing the check inside the stream would mean a foreign
+chat id came back as a 200 whose body contained an error event —
+indistinguishable from a failure part-way through a real answer. The route
+handler calls `loadChat` first, so the refusal is an honest 404.
+
+**An interrupted stream is never saved as a complete answer.** On any failure the
+assistant message is written with `status: "interrupted"` or `"failed"`, keeping
+whatever text had arrived in `content` but leaving `answer` null. A UI that
+reopens the chat later must be able to tell "this is the answer" from "this got
+cut off", and a truncated answer presented as complete is worse than no answer.
+
+**Deltas are not the answer.** `delta` frames carry the model's raw output, which
+is JSON, and exist only so the UI can show progress. What gets stored and
+rendered is always the parsed, citation-verified result from `final`.
+
+When retrieval returns no code blocks at all, **no model call is made**: the
+stream emits `final` with `insufficient_evidence: true` and an empty citation
+array. Asking the model anyway would invite it to describe code it was never
+shown.
+
+## The UI
+
+The Lovable design is kept deliberately. What changed is the data behind it.
+
+- `src/components/chat/ChatPage.tsx` is the workspace; `src/routes/chat.tsx` is
+  route registration and metadata only, so the page can be tested without
+  mounting the router.
+- Repositories, branches, chat history and index statistics come from the API.
+- "Stop" aborts the request; the server records the message as interrupted
+  rather than saving half an answer as if it were finished.
+- The badge that used to read "94% confidence" now shows an **evidence score**,
+  with a tooltip saying in words that it measures how well the retrieved code
+  matched the question and is _not_ a probability that the answer is correct. A
+  number sitting next to an answer is read as a guarantee; this one is labelled
+  as what it actually is, and is `none` when there was no retrieval at all.
+- The landing page's preview panel illustrates the answer _format_ and says so,
+  in the UI and to assistive technology. A landing page has no index to read, so
+  there is nothing truthful to show; the previous version rendered a fabricated
+  answer for a repository that does not exist.
+
+Repository text is never injected as HTML. Code is rendered as text, and inline
+`backtick` spans become `<code>` elements via string splitting, not `innerHTML`.

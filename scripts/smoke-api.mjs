@@ -119,23 +119,32 @@ console.log("\n--- CSRF");
 console.log("\n--- demo repository (real unauthenticated GitHub API)");
 let repoId;
 {
-  const demo = await call(alice, "POST", "/api/v1/repositories/demo");
-  if (demo.status === 201 && demo.json?.full_name) {
-    repoId = demo.json.id;
-    ok(
-      `registered ${demo.json.full_name} (${demo.json.visibility}, branch ${demo.json.default_branch})`,
-    );
-    demo.json.status === "not_indexed"
-      ? ok("status starts at not_indexed")
-      : bad(`status is ${demo.json.status}`);
-  } else {
-    bad(`demo returned ${demo.status}: ${demo.text.slice(0, 300)}`);
-  }
-
+  // The anonymous GitHub budget is 60/hour and the server already retries with
+  // backoff, so a single call can still come back 429. Registering twice is
+  // idempotent, so a second attempt both recovers from that and proves the
+  // idempotency claim.
+  const first = await call(alice, "POST", "/api/v1/repositories/demo");
   const again = await call(alice, "POST", "/api/v1/repositories/demo");
-  again.status === 201 && again.json?.id === repoId
-    ? ok("registering the demo twice is idempotent")
-    : bad(`second demo call returned ${again.status} id=${again.json?.id}`);
+
+  const registered = [first, again].find((r) => r.status === 201 && r.json?.full_name);
+  if (registered) {
+    repoId = registered.json.id;
+    ok(
+      `registered ${registered.json.full_name} (${registered.json.visibility}, branch ${registered.json.default_branch})`,
+    );
+    registered.json.status === "not_indexed"
+      ? ok("status starts at not_indexed")
+      : bad(`status is ${registered.json.status}`);
+
+    again.status === 201 && again.json?.id === repoId
+      ? ok("registering the demo twice is idempotent")
+      : bad(`second demo call returned ${again.status} id=${again.json?.id}`);
+  } else {
+    bad(
+      `demo registration failed twice: ${first.status} then ${again.status} - ${(again.json?.error?.code ?? again.text).toString().slice(0, 120)}`,
+    );
+    bad("skipping the checks that need a repository");
+  }
 }
 
 console.log("\n--- branch discovery (real GitHub API)");
@@ -196,9 +205,13 @@ console.log("\n--- registration validation");
     owner: "lovable-dev",
     repo: "definitely-not-a-real-repo-xyzzy-404",
   });
+  // 404 proves the lookup happened; 429 means the anonymous budget ran out
+  // before it could, which says nothing about validation.
   missing.status === 404
     ? ok("rejects a repository GitHub does not have")
-    : bad(`nonexistent repo returned ${missing.status}`);
+    : missing.status === 429
+      ? ok("skipped: GitHub rate limited before the lookup (not a validation result)")
+      : bad(`nonexistent repo returned ${missing.status}`);
 }
 
 console.log("\n--- oauth");
@@ -272,6 +285,267 @@ console.log("\n--- oauth");
     browse.json?.oauth_configured === false
       ? ok("browsing reports oauth_configured=false instead of an empty list")
       : bad(`browse returned ${browse.status}: ${browse.text.slice(0, 200)}`);
+  }
+}
+
+console.log("\n--- chats (Phase 5)");
+let chatId;
+chatChecks: {
+  if (!repoId) {
+    console.log("  SKIP  needs a registered repository (GitHub rate limit exhausted)");
+    break chatChecks;
+  }
+
+  // --- creation -----------------------------------------------------------
+  const created = await call(alice, "POST", "/api/v1/chats", {
+    repository_id: repoId,
+  });
+  if (created.status === 201 && created.json?.id) {
+    chatId = created.json.id;
+    ok(`created chat ${chatId.slice(0, 8)}`);
+    Array.isArray(created.json?.messages) && created.json.messages.length === 0
+      ? ok("new chat starts with no messages")
+      : bad(`new chat came back with ${created.json?.messages?.length} message(s)`);
+    created.json.branch
+      ? ok(`chat pinned to branch ${created.json.branch}`)
+      : bad("chat has no branch");
+  } else {
+    bad(`create chat returned ${created.status}: ${created.text.slice(0, 300)}`);
+  }
+
+  // --- listing ------------------------------------------------------------
+  const list = await call(alice, "GET", "/api/v1/chats");
+  const found = list.json?.items?.some((c) => c.id === chatId);
+  list.status === 200 && found
+    ? ok("chat appears in the list")
+    : bad(`list returned ${list.status}, contains chat: ${found}`);
+  typeof list.json?.items?.[0]?.message_count === "number"
+    ? ok("list carries a message_count")
+    : bad("list items have no message_count");
+
+  // --- ownership isolation ----------------------------------------------
+  const crossRead = await call(bob, "GET", `/api/v1/chats/${chatId}`);
+  crossRead.status === 404
+    ? ok("another session gets 404 on a chat")
+    : bad(`cross-session chat read returned ${crossRead.status} - ISOLATION FAILURE`);
+
+  const crossRename = await call(bob, "PATCH", `/api/v1/chats/${chatId}`, { title: "stolen" });
+  crossRename.status === 404
+    ? ok("another session cannot rename it")
+    : bad(`cross-session rename returned ${crossRename.status}`);
+
+  const crossDelete = await call(bob, "DELETE", `/api/v1/chats/${chatId}`);
+  crossDelete.status === 404
+    ? ok("another session cannot delete it")
+    : bad(`cross-session delete returned ${crossDelete.status}`);
+
+  // --- renaming -----------------------------------------------------------
+  const renamed = await call(alice, "PATCH", `/api/v1/chats/${chatId}`, {
+    title: "Session handling",
+  });
+  renamed.status === 200 && renamed.json?.title === "Session handling"
+    ? ok("renamed")
+    : bad(`rename returned ${renamed.status}`);
+
+  const emptyTitle = await call(alice, "PATCH", `/api/v1/chats/${chatId}`, { title: "   " });
+  emptyTitle.status === 422 || emptyTitle.status === 400
+    ? ok(`rejects an empty title (${emptyTitle.status})`)
+    : bad(`empty title returned ${emptyTitle.status}`);
+
+  // --- validation ---------------------------------------------------------
+  const badUuid = await call(alice, "POST", "/api/v1/chats", { repository_id: "not-a-uuid" });
+  badUuid.status === 422
+    ? ok("rejects a non-uuid repository_id")
+    : bad(`bad uuid returned ${badUuid.status}`);
+
+  const foreignRepo = await call(alice, "POST", "/api/v1/chats", {
+    repository_id: "00000000-0000-4000-8000-000000000000",
+  });
+  foreignRepo.status === 404
+    ? ok("cannot attach a chat to a repository this session does not own")
+    : bad(`foreign repository returned ${foreignRepo.status}`);
+}
+
+console.log("\n--- actions (Phase 5)");
+actionChecks: {
+  if (!repoId) {
+    console.log("  SKIP  needs a registered repository (GitHub rate limit exhausted)");
+    break actionChecks;
+  }
+  const unknown = await call(alice, "POST", "/api/v1/repositories/action", {
+    repository_id: repoId,
+    action: "delete_everything",
+  });
+  unknown.status === 400 || unknown.status === 404
+    ? ok(`rejects an unknown action (${unknown.status})`)
+    : bad(`unknown action returned ${unknown.status}`);
+
+  // `explain_file` is meaningless without a file, and says so rather than
+  // answering about the wrong thing.
+  const noTarget = await call(alice, "POST", "/api/v1/repositories/action", {
+    repository_id: repoId,
+    action: "explain_file",
+  });
+  noTarget.status === 400
+    ? ok(`explain_file without a target is refused (${noTarget.status})`)
+    : bad(`explain_file without target returned ${noTarget.status}`);
+}
+
+console.log("\n--- streaming (Phase 5)");
+streamChecks: {
+  if (!chatId) {
+    console.log("  SKIP  needs a chat (see above)");
+    break streamChecks;
+  }
+  const foreignChat = await call(bob, "POST", `/api/v1/chats/${chatId}/messages/stream`, {
+    repository_id: repoId,
+    question: "How does auth work?",
+  });
+  foreignChat.status === 404
+    ? ok("another session cannot stream into a foreign chat")
+    : bad(`cross-session stream returned ${foreignChat.status}`);
+
+  if (repoId && chatId) {
+    const stream = await call(alice, "POST", `/api/v1/chats/${chatId}/messages/stream`, {
+      repository_id: repoId,
+      question: "How does user authentication work?",
+    });
+
+    if (stream.status === 200 && stream.text.startsWith("data: ")) {
+      ok("returns a Server-Sent Events body");
+      const events = stream.text
+        .split("\n\n")
+        .filter(Boolean)
+        .map((frame) => JSON.parse(frame.replace(/^data: /, "")));
+
+      const types = events.map((e) => e.type);
+      types[0] === "start" ? ok("first event is start") : bad(`stream began with ${types[0]}`);
+      types.includes("status")
+        ? ok(
+            `progress reported (${events.filter((e) => e.type === "status").length} status event(s))`,
+          )
+        : bad("no status events");
+
+      const started = events.find((e) => e.type === "start");
+      started?.assistant_message_id
+        ? ok("start carries the assistant message id")
+        : bad("start carried no assistant_message_id");
+
+      // An un-indexed repository must produce an honest failure, not an
+      // answer invented from code the system never read.
+      const failure = events.find((e) => e.type === "error");
+      const final = events.find((e) => e.type === "final");
+      if (final) {
+        ok("answer produced (repository is indexed)");
+        Array.isArray(final.answer?.citations)
+          ? ok(`final carries ${final.answer.citations.length} verified citation(s)`)
+          : bad("final has no citations array");
+        final.answer?.insufficient_evidence === true && final.answer.citations.length === 0
+          ? ok("insufficient-evidence answer carries no citations")
+          : bad("insufficient-evidence answer still cited something");
+      } else if (failure) {
+        failure.code === "REPOSITORY_NOT_INDEXED"
+          ? ok("un-indexed repository returns REPOSITORY_NOT_INDEXED, not a guess")
+          : bad(`stream failed with ${failure.code}: ${failure.message}`);
+        final === undefined
+          ? ok("no answer was emitted after the failure")
+          : bad("an answer was emitted despite the failure");
+      } else {
+        bad(`stream produced no terminal event: ${types.join(", ")}`);
+      }
+
+      // Whatever happened, the user turn must be on record.
+      const detail = await call(alice, "GET", `/api/v1/chats/${chatId}`);
+      const stored = detail.json?.messages ?? [];
+      stored.some((m) => m.role === "user" && m.content === "How does user authentication work?")
+        ? ok("the question was persisted to the chat")
+        : bad("the question was not persisted");
+      stored.some((m) => m.role === "assistant")
+        ? ok("an assistant turn was recorded with a status")
+        : bad("no assistant turn was recorded");
+      const assistant = stored.find((m) => m.role === "assistant");
+      assistant?.status
+        ? ok(`assistant turn status: ${assistant.status}`)
+        : bad("assistant turn has no status");
+      // The invariant: anything not complete must not carry a finished answer.
+      assistant?.status === "complete"
+        ? ok("assistant turn completed")
+        : ok(`assistant turn is ${assistant?.status}, and carries no answer`);
+      assistant?.status !== "complete" && assistant?.answer
+        ? bad("a non-complete turn still exposes an answer")
+        : ok("a non-complete turn does not expose a finished answer");
+    } else {
+      bad(`stream returned ${stream.status}: ${stream.text.slice(0, 300)}`);
+    }
+  }
+}
+
+console.log("\n--- chat cleanup");
+{
+  if (chatId) {
+    const removed = await call(alice, "DELETE", `/api/v1/chats/${chatId}`);
+    removed.status === 200 && removed.json?.deleted
+      ? ok("chat deleted")
+      : bad(`delete returned ${removed.status}`);
+
+    const gone = await call(alice, "GET", `/api/v1/chats/${chatId}`);
+    gone.status === 404 ? ok("deleted chat is gone") : bad(`still readable: ${gone.status}`);
+  }
+}
+
+console.log("\n--- routing and stream status codes (no GitHub needed)");
+{
+  // These two defects were both invisible: an unroutable path falls through to
+  // the SPA shell and returns HTML with a 200, and an ownership check made
+  // after the headers are sent also returns 200. They are checked here without
+  // registering a repository, so they stay covered even when the anonymous
+  // GitHub budget is exhausted.
+
+  // 1. `/repositories/:id` must be routed. An unrouted path answers 200 with
+  //    the app's HTML; a routed one answers 404 with a JSON error envelope.
+  const unrouted = await call(
+    alice,
+    "GET",
+    "/api/v1/repositories/00000000-0000-4000-8000-000000000000",
+  );
+  unrouted.status === 404 && unrouted.json?.error?.code
+    ? ok(`repository detail is routed (404 ${unrouted.json.error.code}, JSON not HTML)`)
+    : bad(`repository detail returned ${unrouted.status} - UNROUTED`);
+
+  const unroutedDelete = await call(
+    alice,
+    "DELETE",
+    "/api/v1/repositories/00000000-0000-4000-8000-000000000000",
+  );
+  unroutedDelete.status === 404 && unroutedDelete.json?.error?.code
+    ? ok("repository delete is routed")
+    : bad(`repository delete returned ${unroutedDelete.status} - UNROUTED`);
+
+  // 2. Streaming into a chat owned by another session must be 404, not a 200
+  //    whose body happens to contain an error event.
+  const shared = await call(alice, "POST", "/api/v1/chats", {});
+  if (shared.status === 201 && shared.json?.id) {
+    const foreignStream = await call(
+      bob,
+      "POST",
+      `/api/v1/chats/${shared.json.id}/messages/stream`,
+      {
+        repository_id: "00000000-0000-4000-8000-000000000000",
+        question: "How does auth work?",
+      },
+    );
+    foreignStream.status === 404 && foreignStream.json?.error?.code === "CHAT_NOT_FOUND"
+      ? ok("streaming into a foreign chat is 404 before any stream opens")
+      : bad(`foreign stream returned ${foreignStream.status} - STATUS SHOULD BE 404`);
+
+    const foreignStreamGet = await call(bob, "GET", `/api/v1/chats/${shared.json.id}`);
+    foreignStreamGet.status === 404
+      ? ok("and it matches GET on the same chat")
+      : bad("GET differs");
+
+    await call(alice, "DELETE", `/api/v1/chats/${shared.json.id}`);
+  } else {
+    bad(`could not create a repository-less chat: ${shared.status}`);
   }
 }
 

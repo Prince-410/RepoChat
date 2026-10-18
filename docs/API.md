@@ -111,62 +111,80 @@ to find out which credential to set.
 
 ## Implemented so far
 
-| Method   | Path                                      | Phase   |
-| -------- | ----------------------------------------- | ------- |
-| `GET`    | `/api/v1/health/live`                     | 1 ✅    |
-| `GET`    | `/api/v1/health/ready`                    | 1 ✅    |
-| `GET`    | `/api/v1/github/status`                   | 2 ✅    |
-| `GET`    | `/api/v1/github/connect`                  | 2 ✅    |
-| `GET`    | `/api/v1/github/callback`                 | 2 ✅    |
-| `GET`    | `/api/v1/github/repositories`             | 2 ✅    |
-| `POST`   | `/api/v1/github/disconnect`               | 2 ✅    |
-| `GET`    | `/api/v1/repositories`                    | 2 ✅    |
-| `POST`   | `/api/v1/repositories`                    | 2 ✅    |
-| `POST`   | `/api/v1/repositories/demo`               | 2 ✅    |
-| `GET`    | `/api/v1/repositories/{id}`               | 2 ✅    |
-| `DELETE` | `/api/v1/repositories/{id}`               | 2 ✅    |
-| `GET`    | `/api/v1/repositories/{id}/branches`      | 2 ✅    |
-| `GET`    | `/api/v1/repositories/{id}/stats`         | 3 OK    |
-| `POST`   | `/api/v1/repositories/{id}/index`         | 3 OK    |
-| `POST`   | `/api/v1/repositories/{id}/sync`          | 3 OK    |
-| `GET`    | `/api/v1/repositories/{id}/jobs/{job_id}` | 3 OK    |
-| `GET`    | `/api/v1/repositories/{id}/files/tree`    | 3 OK    |
-| `GET`    | `/api/v1/repositories/{id}/files/content` | 3 OK    |
-| `GET`    | `/api/v1/repositories/{id}/search`        | 3 OK    |
-| `POST`   | `/api/v1/chats`                           | 5       |
-| `GET`    | `/api/v1/chats`                           | 5       |
-| `GET`    | `/api/v1/chats/{id}`                      | 5       |
-| `PATCH`  | `/api/v1/chats/{id}`                      | 5       |
-| `DELETE` | `/api/v1/chats/{id}`                      | 5       |
-| `GET`    | `/api/v1/chats/{id}/messages`             | 5       |
-| `POST`   | `/api/v1/chats/message/stream`            | 5 (SSE) |
-| `POST`   | `/api/v1/ask`                             | 4       |
-| `POST`   | `/api/v1/repositories/action`             | 5       |
-| `POST`   | `/api/v1/github/webhook`                  | 7       |
-| `POST`   | `/api/v1/internal/jobs/tick`              | 3 OK    |
+Every row below is exercised by `npm run smoke:api`.
+
+| Method   | Path                                      | Phase    |
+| -------- | ----------------------------------------- | -------- |
+| `GET`    | `/api/v1/health/live`                     | 1 ✅     |
+| `GET`    | `/api/v1/health/ready`                    | 1 ✅     |
+| `GET`    | `/api/v1/github/status`                   | 2 ✅     |
+| `GET`    | `/api/v1/github/connect`                  | 2 ✅     |
+| `GET`    | `/api/v1/github/callback`                 | 2 ✅     |
+| `GET`    | `/api/v1/github/repositories`             | 2 ✅     |
+| `POST`   | `/api/v1/github/disconnect`               | 2 ✅     |
+| `GET`    | `/api/v1/repositories`                    | 2 ✅     |
+| `POST`   | `/api/v1/repositories`                    | 2 ✅     |
+| `POST`   | `/api/v1/repositories/demo`               | 2 ✅     |
+| `GET`    | `/api/v1/repositories/{id}`               | 2 ✅     |
+| `DELETE` | `/api/v1/repositories/{id}`               | 2 ✅     |
+| `GET`    | `/api/v1/repositories/{id}/branches`      | 2 ✅     |
+| `GET`    | `/api/v1/repositories/{id}/stats`         | 3 ✅     |
+| `POST`   | `/api/v1/repositories/{id}/sync`          | 3 ✅     |
+| `GET`    | `/api/v1/repositories/{id}/jobs/{job_id}` | 3 ✅     |
+| `GET`    | `/api/v1/repositories/{id}/files/tree`    | 3 ✅     |
+| `GET`    | `/api/v1/repositories/{id}/files/content` | 3 ✅     |
+| `GET`    | `/api/v1/repositories/{id}/search`        | 3 ✅     |
+| `POST`   | `/api/v1/ask`                             | 4 ✅     |
+| `POST`   | `/api/v1/repositories/action`             | 5 ✅     |
+| `POST`   | `/api/v1/chats`                           | 5 ✅     |
+| `GET`    | `/api/v1/chats`                           | 5 ✅     |
+| `GET`    | `/api/v1/chats/{id}`                      | 5 ✅     |
+| `PATCH`  | `/api/v1/chats/{id}`                      | 5 ✅     |
+| `DELETE` | `/api/v1/chats/{id}`                      | 5 ✅     |
+| `POST`   | `/api/v1/chats/{id}/messages/stream`      | 5 ✅ SSE |
+| `POST`   | `/api/v1/internal/jobs/tick`              | 3 ✅     |
+| `POST`   | `/api/v1/github/webhook`                  | 7 ⏳     |
+
+`POST /api/v1/repositories/{id}/index` and `GET /api/v1/chats/{id}/messages`
+were removed after being found to be unroutable — see
+[Indexing](#indexing) and [Chats](#chats). A client path with no backing route
+file now fails `src/test/route-conventions.test.ts`, so this table cannot drift
+from reality unnoticed.
 
 ---
 
 ## Indexing
 
-Indexing never runs inside a request. `POST .../index` returns **202** with a
-job immediately, and a background worker does the work.
-
-### `POST /api/v1/repositories/{id}/index`
-
-```jsonc
-{ "branch": "main", "full_rebuild": true }
-```
-
-Both fields are optional. Returns `202` with the job. Idempotent: if a job is
-already queued or running for this repository, **that** job is returned rather
-than a second one — enforced by a partial unique index in the database, not by
-application logic.
+Indexing never runs inside a request. `POST .../sync` returns **202** with a job
+immediately, and a background worker does the work.
 
 ### `POST /api/v1/repositories/{id}/sync`
 
-Same, with `full_rebuild: false`. Files whose content hash is unchanged keep
-their existing chunks and vectors.
+```jsonc
+{ "branch": "main", "full_rebuild": false }
+```
+
+Both fields are optional; an empty body is a valid incremental sync.
+
+| `full_rebuild`    | Behaviour                                                             |
+| ----------------- | --------------------------------------------------------------------- |
+| `false` (default) | Files whose content hash is unchanged keep their chunks and vectors.  |
+| `true`            | Discards the existing vectors and re-derives everything from scratch. |
+
+Use `true` after changing the embedding model or its dimensions.
+
+There is deliberately **no** `POST /api/v1/repositories/{id}/index`. A file-based
+router cannot express a literal `/index` segment under a parameter route:
+`$repositoryId/index.ts` is read as the _directory_ index and serves the bare
+repository URL instead. The endpoint existed in the source tree, appeared in this
+table, and returned `404` to every caller. Full rebuilds use `sync` with
+`full_rebuild: true`, and `src/test/route-conventions.test.ts` fails if a client
+calls an `/index` path again.
+
+Returns `202` with the job. Idempotent: if a job is
+already queued or running for this repository, **that** job is returned rather
+than a second one — enforced by a partial unique index in the database, not by
+application logic.
 
 ### `GET /api/v1/repositories/{id}/jobs/{job_id}`
 
@@ -390,21 +408,126 @@ cannot be used to enumerate valid repository ids. Asserted by
 
 ---
 
+## Actions
+
+### `POST /api/v1/repositories/action`
+
+```jsonc
+{ "repository_id": "…", "action": "explain_file", "target": "src/auth/session.py" }
+```
+
+| `action`               | Needs a target |
+| ---------------------- | -------------- |
+| `explain_file`         | yes            |
+| `explain_symbol`       | yes            |
+| `summarize_repository` | no             |
+| `find_similar_code`    | no             |
+| `show_dependencies`    | no             |
+| `find_api_endpoints`   | no             |
+| `explain_data_flow`    | no             |
+| `onboarding_guide`     | no             |
+
+An action that needs a target and did not get one returns **400** rather than
+answering about the wrong file. An unrecognised action returns **400**
+(`ACTION_NOT_SUPPORTED`) — the list is closed, so a typo cannot silently become a
+no-op.
+
+These are **real operations**, not canned prompts pasted into the input box. Each
+one runs the same retrieval, generation and citation-verification pipeline as a
+normal question, so an action's citations are exactly as trustworthy as an
+answer's. Responses carry `action` and `label` alongside `answer` and `evidence`.
+
+---
+
 Streamed endpoints return `text/event-stream`. Each frame is a `data:` line
 containing one JSON object discriminated by `type`. Comments (`:` lines) are
 keep-alives.
 
-### `POST /api/v1/chats/message/stream` (Phase 5)
+---
+
+## Chats
+
+Conversations belong to a **session**, not to a GitHub identity: disconnecting
+GitHub keeps a user's chats and answers. Every message records the repository,
+branch and **commit SHA** it was answered from, which is what makes a historical
+answer auditable after the branch has moved on.
+
+### `POST /api/v1/chats`
 
 ```jsonc
-{ "chat_id": "…", "repository_id": "…", "question": "How is auth implemented?" }
+{ "repository_id": "…", "branch": "main" }
 ```
+
+Both fields optional. Returns **201** with the chat and its (empty) message
+list. Passing a repository id owned by another session returns **404**, and no
+chat is created against it.
+
+The first question names the chat, so the history list is meaningful without the
+user renaming anything.
+
+### `GET /api/v1/chats`
+
+Paginated list, newest first, with `message_count` per chat. Counts come from
+one grouped query rather than one query per chat.
+
+### `GET /api/v1/chats/{id}`
+
+The chat plus its messages in chronological order.
+
+Each message carries a `status`:
+
+| `status`                | Meaning                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `complete`              | Finished; `answer` is populated.                                                    |
+| `interrupted`           | The stream was cut short. `content` holds what arrived, but `answer` is **`null`**. |
+| `failed`                | Generation failed. `error_code` says why; `answer` is `null`.                       |
+| `pending` / `streaming` | Still in flight.                                                                    |
+
+This is the rule that makes truncation visible: **a message that did not finish
+never exposes a finished-looking answer**. `toStoredMessage` in
+`src/server/services/chat/chat-service.ts` enforces it, and
+`chat-service.test.ts` covers each status.
+
+### `PATCH /api/v1/chats/{id}`
+
+`{ "title": "…" }`. An empty or whitespace-only title is rejected.
+
+### `DELETE /api/v1/chats/{id}`
+
+Messages cascade from the chat row.
+
+There is no `GET /api/v1/chats/{id}/messages`; the detail endpoint returns them.
+
+---
+
+## Streaming
+
+Streamed endpoints return `text/event-stream`. Each frame is a `data:` line
+containing one JSON object discriminated by `type`. Comments (`:` lines) are
+keep-alives.
+
+### `POST /api/v1/chats/{id}/messages/stream`
+
+```jsonc
+{ "repository_id": "…", "question": "How is auth implemented?", "path": "src/auth" }
+```
+
+`path` optionally restricts retrieval to a subtree.
+
+It is a `POST`, not a `GET`, because it writes a user message. The browser reads
+the stream with `fetch` and a reader rather than `EventSource`, which is
+GET-only.
+
+Ownership is checked **before** the response headers are sent, so a chat owned by
+another session returns **404** — not a 200 whose body happens to contain an
+error event. Once a stream starts the status is fixed at 200 and cannot be
+changed.
 
 Event sequence, in order:
 
 ```jsonc
 { "type": "start", "request_id": "…", "user_message_id": "…", "assistant_message_id": "…" }
-{ "type": "status", "stage": "retrieval", "detail": "Searching 3 files" }
+{ "type": "status", "stage": "retrieval", "detail": "Searching indexed code" }
 { "type": "delta", "text": "Auth is handled " }
 { "type": "delta", "text": "in `app/auth.py`." }
 { "type": "final", "message_id": "…", "answer": { /* see below */ }, "evidence": { "label": "strong", "value": 0.81, "basis": "hybrid_retrieval" } }
@@ -421,6 +544,12 @@ Guarantees:
 
 - A stream that disconnects before `final` is persisted as `interrupted`, never
   as a complete answer.
+- `delta` frames carry the model's **raw** output, which is JSON. They exist so
+  the UI can show progress; the answer the UI stores and renders is always the
+  verified result from `final`.
+- If retrieval finds nothing, **no model call is made**. The stream emits
+  `final` with `insufficient_evidence: true` and an empty `citations` array,
+  rather than letting the model speculate about code it was never shown.
 - `evidence` describes **retrieval relevance only** — it is not a probability
   that the answer is correct, and the UI labels it accordingly. It is `null`
   when the question could not be answered from the index.
@@ -441,17 +570,27 @@ Guarantees:
       "language": "python",
       "description": "Login and token issuance",
       "snippet": "@router.post(\"login\")\n…",
+      "owner": "acme",
+      "repo": "web",
     },
   ],
   "related_files": ["app/core/security.py"],
   "follow_up_questions": ["Where is the token validated?"],
   "insufficient_evidence": false,
-  "model": "gpt-4o-mini",
-  "provider": "openai",
-  "commit_sha": "a1b2c3…",
-  "latency_ms": 1840,
+  "rejected_citations": 0,
 }
 ```
+
+`owner` and `repo` let the UI build a commit-pinned GitHub link
+(`/blob/{commit_sha}/{path}#L{start}-L{end}`), so a citation still resolves
+after the branch moves on.
+
+`rejected_citations` counts references the model invented — sources it was never
+shown. They are counted, not displayed. It is absent when an answer is replayed
+from storage, so consumers must not depend on it.
+
+Model, provider and latency are returned as siblings of `answer` by the
+non-streaming endpoints, not inside it.
 
 `insufficient_evidence: true` means the answer states plainly that the index
 does not cover the question. It is not an error.

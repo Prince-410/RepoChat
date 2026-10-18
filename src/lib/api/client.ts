@@ -14,11 +14,13 @@
 
 import type {
   AskStreamEvent,
+  Answer,
   ChatDetail,
   ChatSummary,
   EvidenceScore,
   FileContent,
   GitHubRepositoryOption,
+  GitHubStatus,
   IndexJob,
   Paginated,
   RepositoryStats,
@@ -314,10 +316,7 @@ export class ApiClient {
         { signal },
       ),
     status: (signal?: AbortSignal) =>
-      this.request<{ connected: boolean; login: string | null; connect_url: string }>(
-        "/api/v1/github/status",
-        { signal },
-      ),
+      this.request<GitHubStatus>("/api/v1/github/status", { signal }),
     disconnect: (signal?: AbortSignal) =>
       this.request<{ disconnected: boolean }>("/api/v1/github/disconnect", {
         method: "POST",
@@ -329,16 +328,16 @@ export class ApiClient {
   // Indexing
   // -------------------------------------------------------------------------
   indexing = {
-    start: (id: string, branch: string | undefined, full: boolean, signal?: AbortSignal) =>
-      this.request<IndexJob>(`/api/v1/repositories/${encodeURIComponent(id)}/index`, {
-        method: "POST",
-        body: { branch, full_rebuild: full },
-        signal,
-      }),
-    sync: (id: string, branch: string | undefined, signal?: AbortSignal) =>
+    /**
+     * Enqueue an indexing job.
+     *
+     * Incremental by default; `full` discards existing vectors and re-derives
+     * everything, which is what an embedding-model change requires.
+     */
+    sync: (id: string, branch: string | undefined, full = false, signal?: AbortSignal) =>
       this.request<IndexJob>(`/api/v1/repositories/${encodeURIComponent(id)}/sync`, {
         method: "POST",
-        body: { branch },
+        body: { branch, full_rebuild: full },
         signal,
       }),
     job: (id: string, jobId: string, signal?: AbortSignal) =>
@@ -373,45 +372,59 @@ export class ApiClient {
         method: "DELETE",
         signal,
       }),
-    messages: (id: string, signal?: AbortSignal) =>
-      this.request<{ messages: StoredMessage[] }>(
-        `/api/v1/chats/${encodeURIComponent(id)}/messages`,
-        {
-          signal,
-        },
-      ),
   };
 
   // -------------------------------------------------------------------------
   // Asking
   // -------------------------------------------------------------------------
   ask = {
-    /** Stateless one-shot question. Returns the complete answer. */
+    /** Stateless one-shot question. Returns the complete verified answer. */
     once: (
       body: { repository_id: string; branch?: string; question: string },
       signal?: AbortSignal,
     ) =>
       this.request<{
-        answer_id: string;
-        answer: StoredMessage["answer"];
+        answer: Answer;
         evidence: EvidenceScore | null;
+        commit_sha: string | null;
+        branch: string;
+        model: string;
+        provider: string;
+        latency_ms: number;
       }>("/api/v1/ask", { method: "POST", body, signal }),
 
-    /** Streamed answer. `signal` aborts the request and the server-side work. */
+    /**
+     * Streamed answer for a chat.
+     *
+     * Events arrive as `start -> status -> delta* -> final -> done`, or `error`
+     * without `done`. Aborting the signal stops the server-side work; the
+     * partial answer is recorded as interrupted, never as a finished one.
+     */
     stream: (
-      body: { chat_id: string; repository_id: string; question: string },
+      body: { chat_id: string; repository_id: string; question: string; path?: string },
       handlers: StreamHandlers,
       signal?: AbortSignal,
-    ) => this.stream("/api/v1/chats/message/stream", body, handlers, signal),
+    ) =>
+      this.stream(
+        `/api/v1/chats/${encodeURIComponent(body.chat_id)}/messages/stream`,
+        { repository_id: body.repository_id, question: body.question, path: body.path },
+        handlers,
+        signal,
+      ),
 
     action: (
       body: { repository_id: string; branch?: string; action: AskAction; target?: string },
       signal?: AbortSignal,
     ) =>
-      this.request<{ answer: StoredMessage["answer"]; evidence: EvidenceScore | null }>(
-        "/api/v1/repositories/action",
-        { method: "POST", body, signal },
-      ),
+      this.request<{
+        answer: Answer;
+        evidence: EvidenceScore | null;
+        action: AskAction;
+        label: string;
+        commit_sha: string | null;
+        model: string;
+        latency_ms: number;
+      }>("/api/v1/repositories/action", { method: "POST", body, signal }),
   };
 }
 

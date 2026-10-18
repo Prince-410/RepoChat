@@ -99,6 +99,115 @@ export class LlmClient {
       : new AppError("PROVIDER_ERROR", { logReason: "LLM request failed" });
   }
 
+  /**
+   * Streams a completion, invoking `onDelta` for each token chunk.
+   *
+   * The accumulated text is returned so the caller still holds the full
+   * response for validation. Streaming is a transport concern only: the result
+   * is verified exactly as a non-streamed one would be.
+   */
+  async stream(
+    messages: ChatMessage[],
+    onDelta: (delta: string) => void,
+    options: CompletionOptions = {},
+  ): Promise<CompletionResult> {
+    const startedAt = Date.now();
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+
+    let response: Response;
+    try {
+      response = await this.fetcher(`${this.config.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.config.apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          model: this.config.model,
+          messages,
+          temperature: options.temperature ?? 0.1,
+          max_tokens: options.maxTokens ?? 2000,
+          stream: true,
+          ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+        }),
+        signal,
+      });
+    } catch (cause) {
+      if (options.signal?.aborted) {
+        throw new AppError("STREAM_INTERRUPTED", {
+          message: "The request was cancelled.",
+          logReason: "cancelled by caller",
+          cause,
+        });
+      }
+      throw new AppError("PROVIDER_TIMEOUT", {
+        logReason: "LLM stream could not be opened",
+        cause,
+      });
+    }
+
+    if (!response.ok) throw classifyProviderError(response);
+    if (!response.body) {
+      throw new AppError("PROVIDER_ERROR", { logReason: "provider returned no stream body" });
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let accumulated = "";
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const delta = extractDelta(frame);
+          if (delta) {
+            accumulated += delta;
+            onDelta(delta);
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } catch (cause) {
+      if (options.signal?.aborted) {
+        throw new AppError("STREAM_INTERRUPTED", {
+          message: "The response was interrupted.",
+          logReason: "stream aborted by caller",
+          cause,
+        });
+      }
+      throw new AppError("STREAM_INTERRUPTED", {
+        message: "The connection dropped mid-response.",
+        logReason: "stream read failed",
+        cause,
+      });
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (accumulated.trim().length === 0) {
+      throw new AppError("PROVIDER_ERROR", {
+        logReason: "provider stream produced no content",
+      });
+    }
+
+    return {
+      text: accumulated,
+      model: this.config.model,
+      latencyMs: Date.now() - startedAt,
+      promptTokens: undefined,
+      completionTokens: undefined,
+    };
+  }
+
   private async request(
     messages: ChatMessage[],
     options: CompletionOptions,
@@ -173,6 +282,41 @@ export class LlmClient {
       promptTokens: payload.usage?.prompt_tokens,
       completionTokens: payload.usage?.completion_tokens,
     };
+  }
+}
+
+/**
+ * Pulls the text delta out of one SSE frame.
+ *
+ * Handles both the OpenAI shape (`choices[0].delta.content`) and a bare
+ * `{"content": …}`, and ignores `[DONE]` and usage-only frames.
+ */
+export function extractDelta(frame: string): string | undefined {
+  const dataLines: string[] = [];
+  for (const rawLine of frame.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (line.startsWith(":")) continue;
+    if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+  }
+  if (dataLines.length === 0) return undefined;
+
+  const payload = dataLines.join("\n").trim();
+  if (payload === "" || payload === "[DONE]") return undefined;
+
+  try {
+    const parsed = JSON.parse(payload) as {
+      choices?: { delta?: { content?: string }; message?: { content?: string } }[];
+      delta?: { text?: string };
+      content?: string;
+    };
+    const content =
+      parsed.choices?.[0]?.delta?.content ??
+      parsed.choices?.[0]?.message?.content ??
+      parsed.delta?.text ??
+      parsed.content;
+    return typeof content === "string" && content.length > 0 ? content : undefined;
+  } catch {
+    return undefined;
   }
 }
 

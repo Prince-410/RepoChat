@@ -56,6 +56,12 @@ export async function generateAnswer(
   const config = readLlmConfig();
   const llm = options.llm ?? new LlmClient(config);
 
+  // Repository coordinates, for the commit-pinned GitHub link on each citation.
+  const { loadRow } = await import("../github/repository-service");
+  const repository = await loadRow(request.sessionId, request.repositoryId);
+  const repositoryOwner = repository.owner;
+  const repositoryName = repository.name;
+
   let retrieval: RetrievalResult;
   try {
     retrieval = await retrieve(
@@ -152,7 +158,10 @@ export async function generateAnswer(
   }
 
   const parsed = parseModelAnswer(completion.text);
-  const verified = verifyAnswer(parsed, retrieval.context.blocks);
+  const verified = verifyAnswer(parsed, retrieval.context.blocks, {
+    owner: repositoryOwner,
+    repo: repositoryName,
+  });
 
   await recordDiagnostics(
     request.sessionId,

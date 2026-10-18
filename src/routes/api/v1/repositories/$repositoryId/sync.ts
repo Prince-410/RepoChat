@@ -1,9 +1,20 @@
 /**
- * Incremental sync.
+ * Indexing: enqueue a job for a repository.
  *
- * Differs from a full index in one way: files whose content hash has not changed
- * keep their existing chunks and vectors, so a one-line change costs one blob
- * fetch and one embedding batch instead of re-indexing the repository.
+ * One endpoint covers both modes, chosen by `full_rebuild`:
+ *
+ *  - incremental (default) - files whose content hash is unchanged keep their
+ *    existing chunks and vectors, so a one-line change costs one blob fetch
+ *    and one embedding batch instead of re-reading the repository
+ *  - full rebuild - discards the existing vectors and re-derives everything,
+ *    which is what you want after an embedding-model change
+ *
+ * There is deliberately no separate `/index` path. A literal `/index` segment
+ * cannot be expressed in this directory without colliding with the route that
+ * serves the bare repository URL - see the note in `./index.ts`.
+ *
+ * Every handler returns immediately. A repository of any size is processed by
+ * the background worker, never inside this request.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
@@ -20,21 +31,28 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/sync")(
               [import("@/server/services/indexing/job-service"), import("@/server/workers/runner")],
             );
 
+            // An empty body is a valid incremental sync, so a malformed body
+            // falls back to defaults rather than rejecting the request.
             const body = await readJson(
               request,
-              z.object({ branch: z.string().min(1).max(255).optional() }),
-            ).catch(() => ({}) as { branch?: string });
+              z.object({
+                branch: z.string().min(1).max(255).optional(),
+                full_rebuild: z.boolean().optional(),
+              }),
+            ).catch(() => ({}) as { branch?: string; full_rebuild?: boolean });
 
             const job = await enqueueIndexJob({
               sessionId: session.id,
               repositoryId: params["repositoryId"],
               branch: body.branch,
-              fullRebuild: false,
+              fullRebuild: body.full_rebuild ?? false,
             });
 
             ensureRunnerStarted();
             return ok(toJobResponse(job), 202);
           },
+        // Indexing is the most GitHub-intensive operation this service
+        // performs - roughly one API call per indexable file.
         { rateLimitPerMinute: 10 },
       ),
     },

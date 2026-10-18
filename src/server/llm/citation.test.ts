@@ -49,6 +49,11 @@ describe("extractJson", () => {
   });
 });
 
+/** Most tests do not care about repository coordinates. */
+function verifyAnswerWithRepo(model: Parameters<typeof verifyAnswer>[0], blocks: ContextBlock[]) {
+  return verifyAnswer(model, blocks, { owner: "octo", repo: "hello" });
+}
+
 describe("parseModelAnswer", () => {
   it("accepts a complete response", () => {
     const answer = parseModelAnswer(
@@ -94,7 +99,7 @@ describe("verifyAnswer", () => {
   const blocks = [block(1), block(2)];
 
   it("keeps a citation that references a real block", () => {
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "text",
         citations: [{ source_id: "S1", description: "the login handler" }],
@@ -117,7 +122,7 @@ describe("verifyAnswer", () => {
   });
 
   it("discards a citation for a block that was never provided", () => {
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "text",
         citations: [{ source_id: "S99", description: "fabricated" }],
@@ -135,7 +140,7 @@ describe("verifyAnswer", () => {
   it("discards citations that hallucinate a range outside the block", () => {
     // The model cannot choose the line range at all - it is taken from the
     // retrieved block, never from the model's text.
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "text",
         citations: [{ source_id: "S1", description: "x" }],
@@ -151,7 +156,7 @@ describe("verifyAnswer", () => {
 
   it("keeps the same file only once", () => {
     const shared = [block(1), block(2, { path: "src/file1.ts" })];
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "text",
         citations: [
@@ -168,7 +173,7 @@ describe("verifyAnswer", () => {
   });
 
   it("drops a related file that is not among the retrieved paths", () => {
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "text",
         citations: [],
@@ -182,7 +187,7 @@ describe("verifyAnswer", () => {
   });
 
   it("forces insufficient_evidence when nothing was retrieved", () => {
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "text",
         citations: [],
@@ -196,7 +201,7 @@ describe("verifyAnswer", () => {
   });
 
   it("respects the model's own insufficient_evidence flag", () => {
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "I don't know.",
         citations: [],
@@ -210,7 +215,7 @@ describe("verifyAnswer", () => {
   });
 
   it("caps follow-up questions", () => {
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "x",
         citations: [],
@@ -225,7 +230,7 @@ describe("verifyAnswer", () => {
 
   it("truncates an oversized snippet", () => {
     const big = [block(1, { text: "y".repeat(10_000) })];
-    const result = verifyAnswer(
+    const result = verifyAnswerWithRepo(
       {
         answer: "x",
         citations: [{ source_id: "S1", description: "d" }],
