@@ -1,0 +1,324 @@
+/**
+ * The single entry point for every `/api/**` handler.
+ *
+ * Responsibilities, in order:
+ *   1. correlation id
+ *   2. security headers and CORS allowlist
+ *   3. same-origin / CSRF assertion on state-changing methods
+ *   4. rate limiting
+ *   5. session resolution
+ *   6. JSON body parsing with a size cap and zod validation
+ *   7. error boundary that always returns the documented error shape
+ *
+ * Route files stay three lines: declare the handler, export it.
+ */
+
+import { z, type ZodType } from "zod";
+import { ConfigError, getServerEnv } from "../config/env";
+import { randomUuid } from "./crypto";
+import { AppError, errorResponse, jsonResponse } from "./errors";
+import { logger } from "./logger";
+import { clientAddress, consumeRateLimit } from "./rate-limit";
+import { ensureSession, type SessionRecord } from "./session";
+
+export const MAX_BODY_BYTES = 1_000_000;
+export const CSRF_HEADER = "x-repochat-request";
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+export interface ApiContext<P> {
+  request: Request;
+  url: URL;
+  params: P;
+  requestId: string;
+  session: SessionRecord;
+  /** Appended to `Set-Cookie` on the outgoing response. */
+  cookies: string[];
+}
+
+export interface ApiRouteOptions {
+  /** Requests per minute. Defaults to `RATE_LIMIT_PER_MINUTE`. */
+  rateLimitPerMinute?: number;
+  /** Set false for endpoints that must work before a session exists. */
+  requiresSession?: boolean;
+  /** Log the client IP alongside the session id. */
+  logClientAddress?: boolean;
+}
+
+type Handler<P> = (ctx: ApiContext<P>) => Promise<Response> | Response;
+
+// ---------------------------------------------------------------------------
+// Response helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Never throws.
+ *
+ * This runs on the response path *outside* the error boundary, so reading a
+ * broken configuration here would replace a clean JSON error with an HTML
+ * crash page and mask the real cause.
+ */
+function allowedOrigins(): string[] {
+  try {
+    return getServerEnv().FRONTEND_ORIGIN;
+  } catch {
+    return [];
+  }
+}
+
+function applyStandardHeaders(response: Response, requestId: string): Response {
+  const headers = new Headers(response.headers);
+  headers.set("x-request-id", requestId);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "no-referrer");
+  if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function applyCors(response: Response, origin: string | null): Response {
+  const headers = new Headers(response.headers);
+  const allowlist = allowedOrigins();
+  headers.append("vary", "Origin");
+  if (origin && allowlist.includes(origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-credentials", "true");
+    headers.set("access-control-expose-headers", "x-request-id");
+  }
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function withCorsHeaders(status: number, headers: Headers, origin?: string | null): Response {
+  const allowlist = allowedOrigins();
+  const out = new Headers(headers);
+  out.append("vary", "Origin");
+  if (origin && allowlist.includes(origin)) {
+    out.set("access-control-allow-origin", origin);
+    out.set("access-control-allow-credentials", "true");
+    out.set("access-control-expose-headers", "x-request-id");
+  }
+  return new Response(null, { status, headers: out });
+}
+
+// ---------------------------------------------------------------------------
+// CSRF
+// ---------------------------------------------------------------------------
+
+/**
+ * Cookie-authenticated state changes must be same-origin. Three independent
+ * checks, because any one of them can be bypassed in some deployment:
+ *  - `Sec-Fetch-Site` is set by the browser and cannot be forged by a form post
+ *  - `Origin` must be in the configured allowlist (or absent for non-CORS clients)
+ *  - a custom header is required, which forces a CORS preflight
+ */
+export function assertSameOrigin(request: Request): void {
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    throw new AppError("FORBIDDEN", {
+      message: "Cross-site requests are not allowed.",
+      logReason: `sec-fetch-site=${fetchSite}`,
+    });
+  }
+
+  const origin = request.headers.get("origin");
+  if (origin) {
+    const allowlist = allowedOrigins();
+    const requestHost = new URL(request.url).host;
+    if (!allowlist.includes(origin) && !origin.endsWith(requestHost)) {
+      throw new AppError("FORBIDDEN", {
+        message: "Request origin is not allowed.",
+        logReason: `origin ${origin}`,
+      });
+    }
+  }
+
+  if (!request.headers.has(CSRF_HEADER)) {
+    throw new AppError("FORBIDDEN", {
+      message: `Missing ${CSRF_HEADER} header.`,
+      logReason: "csrf header absent",
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Body parsing
+// ---------------------------------------------------------------------------
+
+export async function readJson<T>(request: Request, schema: ZodType<T>): Promise<T> {
+  const declared = request.headers.get("content-length");
+  if (declared && Number(declared) > MAX_BODY_BYTES) {
+    throw new AppError("PAYLOAD_TOO_LARGE", {
+      message: "Request body is too large.",
+      logReason: `content-length=${declared}`,
+    });
+  }
+
+  let raw: string;
+  try {
+    raw = await request.text();
+  } catch {
+    throw new AppError("BAD_REQUEST", { message: "Could not read the request body." });
+  }
+
+  if (raw.length > MAX_BODY_BYTES) {
+    throw new AppError("PAYLOAD_TOO_LARGE", { logReason: `body=${raw.length} bytes` });
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw === "" ? "{}" : raw);
+  } catch {
+    throw new AppError("BAD_REQUEST", { message: "Request body must be valid JSON." });
+  }
+
+  const result = schema.safeParse(parsed);
+  if (!result.success) {
+    throw new AppError("VALIDATION_FAILED", {
+      message: "Request payload failed validation.",
+      logReason: result.error.issues
+        .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.code}`)
+        .join(", "),
+    });
+  }
+  return result.data;
+}
+
+export function queryParam(url: URL, name: string): string | undefined {
+  const value = url.searchParams.get(name);
+  return value === null || value === "" ? undefined : value;
+}
+
+export function pagination(
+  url: URL,
+  defaultLimit = 25,
+  maxLimit = 100,
+): { limit: number; offset: number } {
+  const rawLimit = Number(url.searchParams.get("limit") ?? defaultLimit);
+  const rawOffset = Number(url.searchParams.get("offset") ?? 0);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(Math.trunc(rawLimit), 1), maxLimit)
+    : defaultLimit;
+  const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
+  return { limit, offset };
+}
+
+export function ok<T>(data: T, status = 200): Response {
+  return jsonResponse(data, { status });
+}
+
+export function created<T>(data: T): Response {
+  return jsonResponse(data, { status: 201 });
+}
+
+export function noContent(): Response {
+  return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+}
+
+// ---------------------------------------------------------------------------
+// The wrapper
+// ---------------------------------------------------------------------------
+
+export function apiRoute<Params>(
+  routeKey: string,
+  handler: Handler<Params>,
+  options: ApiRouteOptions = {},
+): (input: { request: Request; params: Params }) => Promise<Response> {
+  return async ({ request, params }): Promise<Response> => {
+    const requestId = sanitizeRequestId(request.headers.get("x-request-id")) ?? randomUuid();
+    const origin = request.headers.get("origin");
+    const method = request.method.toUpperCase();
+    const startedAt = Date.now();
+
+    if (method === "OPTIONS") {
+      const preflightHeaders = new Headers({
+        "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+        "access-control-allow-headers": `content-type, ${CSRF_HEADER}, x-request-id`,
+        "access-control-max-age": "600",
+        "cache-control": "no-store",
+      });
+      return applyStandardHeaders(withCorsHeaders(204, preflightHeaders, origin), requestId);
+    }
+
+    const logContext = {
+      requestId,
+      routeKey,
+      method,
+      ...(options.logClientAddress ? { clientAddress: clientAddress(request) } : {}),
+    };
+
+    let sessionResult: Awaited<ReturnType<typeof ensureSession>> | undefined;
+
+    try {
+      if (!SAFE_METHODS.has(method)) assertSameOrigin(request);
+
+      sessionResult = options.requiresSession === false ? undefined : await ensureSession(request);
+
+      if (sessionResult) {
+        const limit = options.rateLimitPerMinute ?? getServerEnv().RATE_LIMIT_PER_MINUTE;
+        const key = `${routeKey}:${method}:${clientAddress(request)}:${sessionResult.session.id}`;
+        const verdict = consumeRateLimit(key, limit);
+        if (!verdict.allowed) {
+          throw new AppError("RATE_LIMITED", {
+            retryAfterSeconds: verdict.retryAfterSeconds,
+            logReason: `limit=${limit} path=${routeKey}`,
+          });
+        }
+      }
+
+      const response = await handler({
+        request,
+        url: new URL(request.url),
+        params,
+        requestId,
+        session: sessionResult?.session ?? { id: "", isAnonymous: true, githubLogin: null },
+        cookies: sessionResult?.cookies ?? [],
+      });
+
+      const withCookies = attachCookies(response, sessionResult?.cookies ?? []);
+      logger.info("request.completed", {
+        ...logContext,
+        status: withCookies.status,
+        latencyMs: Date.now() - startedAt,
+        ...(sessionResult ? { sessionId: sessionResult.session.id } : {}),
+      });
+      return applyStandardHeaders(applyCors(withCookies, origin), requestId);
+    } catch (error) {
+      const appError = toAppError(error);
+      logger.error("request.failed", {
+        ...logContext,
+        status: appError.status,
+        code: appError.code,
+        latencyMs: Date.now() - startedAt,
+        ...(appError.logReason ? { reason: appError.logReason } : {}),
+        ...(sessionResult ? { sessionId: sessionResult.session.id } : {}),
+        ...(error instanceof Error && !(error instanceof AppError) ? { error } : {}),
+      });
+      return applyStandardHeaders(applyCors(errorResponse(appError, requestId), origin), requestId);
+    }
+  };
+}
+
+function attachCookies(response: Response, cookies: string[]): Response {
+  if (cookies.length === 0) return response;
+  const headers = new Headers(response.headers);
+  for (const cookie of cookies) headers.append("set-cookie", cookie);
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function toAppError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  if (error instanceof ConfigError) {
+    // A misconfigured server is an operational problem, not a client mistake,
+    // but the client deserves a clean envelope instead of an HTML crash page.
+    return new AppError("CONFIG_INVALID", { logReason: error.message });
+  }
+  if (error instanceof z.ZodError) {
+    return new AppError("VALIDATION_FAILED", { logReason: "zod error outside readJson" });
+  }
+  return new AppError("INTERNAL_ERROR", { logReason: "unhandled exception", cause: error });
+}
+
+function sanitizeRequestId(value: string | null): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9._-]{8,128}$/.test(trimmed) ? trimmed : undefined;
+}

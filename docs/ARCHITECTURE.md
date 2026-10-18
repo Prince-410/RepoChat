@@ -1,0 +1,183 @@
+# Architecture
+
+## Shape
+
+RepoChat is a **single TypeScript service**. There is no separate API process, no
+second language, and no second deployment.
+
+```text
+                    ┌──────────────────────────────────────────┐
+  browser  ───────► │  TanStack Start (Nitro)                  │
+                    │                                          │
+                    │  /                 UI (React 19)         │
+                    │  /chat             workspace             │
+                    │  /api/v1/**        server routes          │
+                    │                                          │
+                    │  src/server/       config, db, services   │
+                    └───────────────┬──────────────────────────┘
+                                    │ PostgREST over HTTPS
+                    ┌───────────────▼──────────────────────────┐
+                    │  Supabase Postgres + pgvector            │
+                    │  sessions · repositories · index_jobs    │
+                    │  code_files · code_chunks (embedding)     │
+                    │  chats · messages · diagnostics          │
+                    └──────────────────────────────────────────┘
+
+                    ┌──────────────────────────────────────────┐
+                    │  GitHub REST API      (fetch, no clone)  │
+                    │  LLM / embeddings     (OpenAI-compatible) │
+                    └──────────────────────────────────────────┘
+```
+
+## Why this shape
+
+The starting point was a TanStack Start app whose entire backend surface was
+`src/lib/mock-data.ts`. That already provided three things the spec asks a
+backend to provide, so a second service would have been pure duplication:
+
+- a **server runtime** (Nitro) with request middleware and a CSRF layer already
+  installed in `src/start.ts`
+- **file-based API routes** in the same directory as the UI routes
+- **one language and one build** for client, server and shared types
+
+Rule 3 of the brief ("prefer the smallest compatible architecture") points the
+same way. The reference architecture in the brief (`backend/` with FastAPI,
+Redis and Celery) is documented in `docs/DEPLOYMENT.md` as the escalation path
+if repository size or indexing throughput ever outgrows a single service.
+
+### Notable consequence
+
+The default Nitro target is **Cloudflare Workers**. That rules out raw TCP, so
+the database is reached over HTTPS through PostgREST
+(`@supabase/postgrest-js`) rather than a socket driver. That choice is also why
+the client is `@supabase/postgrest-js` and not `@supabase/supabase-js`: the
+auth, realtime and storage clients are never used and would have added ~580 KB
+to the server bundle for nothing.
+
+## Layers
+
+```text
+src/
+├─ routes/
+│  ├─ index.tsx, chat.tsx          UI (unchanged visual design)
+│  └─ api/v1/**/*.ts               server routes - thin, no logic
+├─ lib/api/
+│  ├─ types.ts                     shared contract (type-only, no runtime cost)
+│  └─ client.ts                    the one place the UI talks to the server
+└─ server/                         server-only, never in the browser bundle
+   ├─ config/env.ts                zod validation, runtime bindings, readiness
+   ├─ core/
+   │  ├─ errors.ts                 error taxonomy + the response envelope
+   │  ├─ http.ts                   apiRoute(): the single request pipeline
+   │  ├─ route.ts                  defineRoute(): the only route-facing import
+   │  ├─ session.ts                signed guest-session cookie
+   │  ├─ crypto.ts                 AES-GCM, HMAC, webhook signatures
+   │  ├─ logger.ts                 structured logs + secret redaction
+   │  └─ rate-limit.ts             fixed-window limiter
+   └─ db/
+      ├─ supabase.ts               PostgREST client
+      └─ migrations/*.sql          schema, RPCs, RLS
+```
+
+### The one unusual file
+
+`src/server/core/route.ts` exists because a route file lives in the same
+directory as UI routes, so a static import of `./http` would put secret-reading
+code in the browser's import graph. That currently works only because the
+bundler dead-code-eliminates `server.handlers` before following imports - a
+bundler-dependent guarantee.
+
+`defineRoute()` loads `http.ts` with a **dynamic** `import()`, so a route file
+has no static path to any server-only module. The guarantee becomes structural.
+`src/test/app-routing.test.tsx` imports the whole route tree in jsdom and would
+fail loudly if this regressed.
+
+## Request pipeline
+
+Every `/api/**` request passes through `apiRoute()` in `src/server/core/http.ts`:
+
+```text
+request
+  → correlation id (honours an inbound x-request-id)
+  → CORS allowlist + security headers
+  → same-origin assertion   (mutating methods only)
+  → session resolution      (signed HTTP-only cookie)
+  → rate limiting           (per route + client + session)
+  → handler
+  → error boundary          (always the documented error envelope)
+  → structured log          (status + latency + safe error code)
+```
+
+Handlers never build error responses themselves and never choose status codes
+by hand.
+
+## Authorization
+
+Three independent layers, because any one can be bypassed in some deployment:
+
+1. **API layer** — every repository-scoped handler calls
+   `assertRepositoryOwnership(sessionId, repositoryId)` before doing any work.
+   A repository owned by another session returns `404`, not `403`, so the API
+   cannot be used to probe which ids are real.
+2. **Database layer** — the RPCs in `migrations/0001_init.sql`
+   (`fn_match_chunks`, `fn_search_chunks_lexical`, `fn_claim_index_jobs`) take
+   `p_session_id` and filter on it. A caller who reached a function directly
+   still cannot read another session's chunks.
+3. **RLS** — enabled and _forced_ on every table with no policies, so the
+   `anon` and `authenticated` roles have no access at all. Only the service-role
+   key, used exclusively from server code, can read anything.
+
+## Data model
+
+```text
+app_sessions ──< github_connections
+      │
+      ├──< repositories ──< index_jobs          (the ingestion queue)
+      │         ├──< code_files ──< code_chunks  (embedding + tsvector)
+      │
+      ├──< chats ──< messages
+      └──< retrieval_diagnostics
+```
+
+Two decisions worth calling out:
+
+- **`code_files` is unique on `(repository_id, branch, path)`**, not on commit.
+  The row holds the _active_ snapshot; `content_hash` is what lets an
+  incremental sync skip re-embedding an unchanged file, and a path that
+  disappears is deleted rather than superseded. This matches the brief's
+  "remove deleted files/chunks from active indexes".
+- **`code_chunks.search_vector` is a stored generated column** using the
+  `simple` text-search configuration. English stemming would mangle identifiers
+  like `get_user_by_id`, so it is deliberately disabled.
+
+## Retrieval
+
+Hybrid, implemented as two RPCs that the API fuses:
+
+- `fn_match_chunks` — cosine distance over `vector(1536)`, HNSW-indexed
+- `fn_search_chunks_lexical` — `ts_rank_cd` over the GIN-indexed tsvector
+
+Both return the same row shape so fusion is a merge on a single normalized
+score. Retrieval is always filtered by `(repository, branch, commit_sha)`, which
+is why the composite index on those three columns is the hot path.
+
+## Background indexing
+
+Indexing never runs inside a chat request. `index_jobs` rows are claimed
+atomically with `for update skip locked`, so several workers can drain the queue
+without double-processing. A partial unique index
+(`where status in ('queued','running')`) makes a double-click on "Sync" a
+no-op at the database level rather than a race in application code.
+
+- **Development**: the runner starts lazily in-process.
+- **Production on Workers**: set `INDEX_WORKER_ENABLED=false` and call
+  `POST /api/v1/internal/jobs/tick` from a cron trigger. See
+  `docs/DEPLOYMENT.md`.
+
+## Untrusted input
+
+Repository content is data, never instructions. A repository's README, comments
+or source may contain text that looks like a system prompt; the ingestion and
+retrieval layers treat every retrieved string as an opaque value to be quoted,
+and the answer prompt delimits it explicitly. No repository code is ever
+executed, and no install script is ever run.
