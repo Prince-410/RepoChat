@@ -16,7 +16,8 @@
     "db:migrate": "node scripts/db-migrate.mjs",
     "verify:db": "node scripts/verify-db.mjs",
     "db:sql": "node scripts/sql.mjs",
-    "smoke:api": "node scripts/smoke-api.mjs"
+    "smoke:api": "node scripts/smoke-api.mjs",
+    "verify:index": "node scripts/verify-index.mjs"
   },
   "overrides": {
     "rolldown": "1.2.1"

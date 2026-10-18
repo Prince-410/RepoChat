@@ -126,13 +126,13 @@ to find out which credential to set.
 | `GET`    | `/api/v1/repositories/{id}`               | 2 ✅    |
 | `DELETE` | `/api/v1/repositories/{id}`               | 2 ✅    |
 | `GET`    | `/api/v1/repositories/{id}/branches`      | 2 ✅    |
-| `GET`    | `/api/v1/repositories/{id}/stats`         | 3       |
-| `POST`   | `/api/v1/repositories/{id}/index`         | 3       |
-| `POST`   | `/api/v1/repositories/{id}/sync`          | 3       |
-| `GET`    | `/api/v1/repositories/{id}/jobs/{job_id}` | 3       |
-| `GET`    | `/api/v1/repositories/{id}/files/tree`    | 3       |
-| `GET`    | `/api/v1/repositories/{id}/files/content` | 3       |
-| `GET`    | `/api/v1/repositories/{id}/search`        | 3       |
+| `GET`    | `/api/v1/repositories/{id}/stats`         | 3 OK    |
+| `POST`   | `/api/v1/repositories/{id}/index`         | 3 OK    |
+| `POST`   | `/api/v1/repositories/{id}/sync`          | 3 OK    |
+| `GET`    | `/api/v1/repositories/{id}/jobs/{job_id}` | 3 OK    |
+| `GET`    | `/api/v1/repositories/{id}/files/tree`    | 3 OK    |
+| `GET`    | `/api/v1/repositories/{id}/files/content` | 3 OK    |
+| `GET`    | `/api/v1/repositories/{id}/search`        | 3 OK    |
 | `POST`   | `/api/v1/chats`                           | 5       |
 | `GET`    | `/api/v1/chats`                           | 5       |
 | `GET`    | `/api/v1/chats/{id}`                      | 5       |
@@ -143,7 +143,104 @@ to find out which credential to set.
 | `POST`   | `/api/v1/ask`                             | 4       |
 | `POST`   | `/api/v1/repositories/action`             | 5       |
 | `POST`   | `/api/v1/github/webhook`                  | 7       |
-| `POST`   | `/api/v1/internal/jobs/tick`              | 3       |
+| `POST`   | `/api/v1/internal/jobs/tick`              | 3 OK    |
+
+---
+
+## Indexing
+
+Indexing never runs inside a request. `POST .../index` returns **202** with a
+job immediately, and a background worker does the work.
+
+### `POST /api/v1/repositories/{id}/index`
+
+```jsonc
+{ "branch": "main", "full_rebuild": true }
+```
+
+Both fields are optional. Returns `202` with the job. Idempotent: if a job is
+already queued or running for this repository, **that** job is returned rather
+than a second one — enforced by a partial unique index in the database, not by
+application logic.
+
+### `POST /api/v1/repositories/{id}/sync`
+
+Same, with `full_rebuild: false`. Files whose content hash is unchanged keep
+their existing chunks and vectors.
+
+### `GET /api/v1/repositories/{id}/jobs/{job_id}`
+
+Progress for the UI's indicator:
+
+```jsonc
+{
+  "status": "running", // queued | running | succeeded | failed | cancelled
+  "step": "embedding 120 of 340",
+  "progress_percent": 71,
+  "files_discovered": 47,
+  "files_processed": 31,
+  "files_skipped": 12,
+  "files_failed": 0,
+  "chunks_created": 214,
+}
+```
+
+A job belonging to another session returns **404**.
+
+### `GET /api/v1/repositories/{id}/stats`
+
+Real counts from the indexed tables — never a placeholder. Scoped to the indexed
+commit, so it never mixes two snapshots. Returns `REPOSITORY_NOT_INDEXED` (409)
+when nothing is indexed.
+
+### `GET /api/v1/repositories/{id}/files/tree`
+
+Built from `code_files`, so it reflects what was **actually indexed**. A file
+skipped as binary or oversized is absent, which is honest — it genuinely is not
+searchable.
+
+### `GET /api/v1/repositories/{id}/files/content?path=…&ref=…`
+
+Serves the stored chunk text rather than refetching from GitHub, so the user
+sees exactly what was indexed at the indexed commit. `ref` may only narrow to
+the indexed commit. Paths are normalised and traversal is a **400**.
+
+### `GET /api/v1/repositories/{id}/search?q=…`
+
+Lexical search via `fn_search_chunks_lexical`, which uses
+`websearch_to_tsquery` so arbitrary user syntax never raises an error.
+
+### `POST /api/v1/internal/jobs/tick`
+
+Drains the queue once. Protected by `INTERNAL_JOB_TICK_SECRET` as a bearer token
+or a body field — it is called by a scheduler, not a browser. Required when
+`INDEX_WORKER_ENABLED=false`, which is the expected configuration on
+request-driven platforms.
+
+---
+
+## GitHub rate limits
+
+Indexing costs roughly **one GitHub API request per indexable file**, plus two.
+The unauthenticated limit is **60 requests/hour**; connecting a GitHub account
+raises it to 5000/hour.
+
+This is a real constraint, not a theoretical one. `npm run check:env` estimates
+the request budget for `GITHUB_DEMO_REPO` and fails if it would exceed the
+unauthenticated allowance, because a demo that dies partway through with
+`GITHUB_RATE_LIMITED` is much worse than one that is honestly small.
+
+| Repository                    | Indexable files | ~Requests | Fits unauthenticated |
+| ----------------------------- | --------------- | --------- | -------------------- |
+| `pallets/itsdangerous` (demo) | 47              | 49        | Yes                  |
+| `pallets/markupsafe`          | 44              | 46        | Yes                  |
+| `pallets/flask`               | 70              | 72        | No                   |
+| `psf/requests`                | 122             | 124       | No                   |
+
+The scaling fix, when one is needed, is to fetch the repository **tarball**
+(`codeload.github.com/{owner}/{repo}/tar.gz/{ref}`) in a single request and
+parse the tar locally, turning N requests into 2 regardless of repository size.
+That is the documented next step, not yet built.
 
 ---
 

@@ -190,12 +190,52 @@ if (!demo || !/^[^/\s]+\/[^/\s]+$/.test(demo)) {
     });
     if (res.ok) {
       const repo = await res.json();
+
+      // Indexing costs one GitHub request per indexable file, and the
+      // unauthenticated limit is 60/hour. A demo larger than that would fail
+      // partway through with a confusing rate-limit error, so the budget is
+      // estimated here rather than discovered by a user mid-index.
+      const tree = await (
+        await fetch(
+          `https://api.github.com/repos/${demo}/git/trees/${repo.default_branch}?recursive=1`,
+          {
+            headers: { Accept: "application/vnd.github+json", "User-Agent": "RepoChat" },
+          },
+        )
+      ).json();
+
       if (repo.private) {
         bad(`${demo} is private - the demo must work without GitHub credentials`);
       } else if (repo.archived) {
         bad(`${demo} is archived; pick an active repository`);
+      } else if (!Array.isArray(tree.tree)) {
+        bad(`${demo} tree could not be read (HTTP from GitHub)`);
       } else {
-        ok(`${demo} (public, default branch ${repo.default_branch}, ~${repo.size} KB)`);
+        const indexable = tree.tree.filter((entry) => {
+          if (entry.type !== "blob" || entry.size > 400000) return false;
+          const name = entry.path.split("/").pop().toLowerCase();
+          if (name.includes("lock")) return false;
+          const dot = name.lastIndexOf(".");
+          const ext = dot > 0 ? name.slice(dot + 1) : "";
+          return !["png", "jpg", "jpeg", "gif", "ico", "pdf", "zip", "gz", "svg", "mo"].includes(
+            ext,
+          );
+        }).length;
+        const requests = indexable + 2;
+
+        if (requests > 55) {
+          bad(
+            `${demo} needs ~${requests} GitHub requests to index but the unauthenticated limit ` +
+              "is 60/hour, so indexing it without a GitHub connection will fail partway. " +
+              "Pick a smaller repository.",
+          );
+        } else {
+          ok(`${demo} (public, branch ${repo.default_branch})`);
+          console.log(
+            `        indexing budget: ~${requests} of 60 unauthenticated requests/hour` +
+              (tree.truncated ? "   [WARNING: GitHub truncated this tree]" : ""),
+          );
+        }
       }
     } else if (res.status === 404) {
       bad(`${demo} does not exist on GitHub - the demo button would always 404`);

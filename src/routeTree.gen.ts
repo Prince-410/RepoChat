@@ -21,7 +21,15 @@ import { Route as ApiV1HealthReadyRouteImport } from './routes/api/v1/health/rea
 import { Route as ApiV1RepositoriesIndexRouteImport } from './routes/api/v1/repositories/index'
 import { Route as ApiV1RepositoriesRepositoryIdRouteImport } from './routes/api/v1/repositories/$repositoryId'
 import { Route as ApiV1RepositoriesDemoRouteImport } from './routes/api/v1/repositories/demo'
+import { Route as ApiV1InternalJobsTickRouteImport } from './routes/api/v1/internal/jobs/tick'
+import { Route as ApiV1RepositoriesRepositoryIdIndexRouteImport } from './routes/api/v1/repositories/$repositoryId/index'
 import { Route as ApiV1RepositoriesRepositoryIdBranchesRouteImport } from './routes/api/v1/repositories/$repositoryId/branches'
+import { Route as ApiV1RepositoriesRepositoryIdSearchRouteImport } from './routes/api/v1/repositories/$repositoryId/search'
+import { Route as ApiV1RepositoriesRepositoryIdStatsRouteImport } from './routes/api/v1/repositories/$repositoryId/stats'
+import { Route as ApiV1RepositoriesRepositoryIdSyncRouteImport } from './routes/api/v1/repositories/$repositoryId/sync'
+import { Route as ApiV1RepositoriesRepositoryIdFilesContentRouteImport } from './routes/api/v1/repositories/$repositoryId/files/content'
+import { Route as ApiV1RepositoriesRepositoryIdFilesTreeRouteImport } from './routes/api/v1/repositories/$repositoryId/files/tree'
+import { Route as ApiV1RepositoriesRepositoryIdJobsJobIdRouteImport } from './routes/api/v1/repositories/$repositoryId/jobs/$jobId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -84,10 +92,57 @@ const ApiV1RepositoriesDemoRoute = ApiV1RepositoriesDemoRouteImport.update({
   path: '/api/v1/repositories/demo',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1InternalJobsTickRoute = ApiV1InternalJobsTickRouteImport.update({
+  id: '/api/v1/internal/jobs/tick',
+  path: '/api/v1/internal/jobs/tick',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1RepositoriesRepositoryIdIndexRoute =
+  ApiV1RepositoriesRepositoryIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
 const ApiV1RepositoriesRepositoryIdBranchesRoute =
   ApiV1RepositoriesRepositoryIdBranchesRouteImport.update({
     id: '/branches',
     path: '/branches',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
+const ApiV1RepositoriesRepositoryIdSearchRoute =
+  ApiV1RepositoriesRepositoryIdSearchRouteImport.update({
+    id: '/search',
+    path: '/search',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
+const ApiV1RepositoriesRepositoryIdStatsRoute =
+  ApiV1RepositoriesRepositoryIdStatsRouteImport.update({
+    id: '/stats',
+    path: '/stats',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
+const ApiV1RepositoriesRepositoryIdSyncRoute =
+  ApiV1RepositoriesRepositoryIdSyncRouteImport.update({
+    id: '/sync',
+    path: '/sync',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
+const ApiV1RepositoriesRepositoryIdFilesContentRoute =
+  ApiV1RepositoriesRepositoryIdFilesContentRouteImport.update({
+    id: '/files/content',
+    path: '/files/content',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
+const ApiV1RepositoriesRepositoryIdFilesTreeRoute =
+  ApiV1RepositoriesRepositoryIdFilesTreeRouteImport.update({
+    id: '/files/tree',
+    path: '/files/tree',
+    getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
+  } as any)
+const ApiV1RepositoriesRepositoryIdJobsJobIdRoute =
+  ApiV1RepositoriesRepositoryIdJobsJobIdRouteImport.update({
+    id: '/jobs/$jobId',
+    path: '/jobs/$jobId',
     getParentRoute: () => ApiV1RepositoriesRepositoryIdRoute,
   } as any)
 
@@ -104,7 +159,15 @@ export interface FileRoutesByFullPath {
   '/api/v1/repositories/$repositoryId': typeof ApiV1RepositoriesRepositoryIdRouteWithChildren
   '/api/v1/repositories/demo': typeof ApiV1RepositoriesDemoRoute
   '/api/v1/repositories/': typeof ApiV1RepositoriesIndexRoute
+  '/api/v1/internal/jobs/tick': typeof ApiV1InternalJobsTickRoute
   '/api/v1/repositories/$repositoryId/branches': typeof ApiV1RepositoriesRepositoryIdBranchesRoute
+  '/api/v1/repositories/$repositoryId/search': typeof ApiV1RepositoriesRepositoryIdSearchRoute
+  '/api/v1/repositories/$repositoryId/stats': typeof ApiV1RepositoriesRepositoryIdStatsRoute
+  '/api/v1/repositories/$repositoryId/sync': typeof ApiV1RepositoriesRepositoryIdSyncRoute
+  '/api/v1/repositories/$repositoryId/': typeof ApiV1RepositoriesRepositoryIdIndexRoute
+  '/api/v1/repositories/$repositoryId/files/content': typeof ApiV1RepositoriesRepositoryIdFilesContentRoute
+  '/api/v1/repositories/$repositoryId/files/tree': typeof ApiV1RepositoriesRepositoryIdFilesTreeRoute
+  '/api/v1/repositories/$repositoryId/jobs/$jobId': typeof ApiV1RepositoriesRepositoryIdJobsJobIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -116,10 +179,17 @@ export interface FileRoutesByTo {
   '/api/v1/github/status': typeof ApiV1GithubStatusRoute
   '/api/v1/health/live': typeof ApiV1HealthLiveRoute
   '/api/v1/health/ready': typeof ApiV1HealthReadyRoute
-  '/api/v1/repositories/$repositoryId': typeof ApiV1RepositoriesRepositoryIdRouteWithChildren
   '/api/v1/repositories/demo': typeof ApiV1RepositoriesDemoRoute
   '/api/v1/repositories': typeof ApiV1RepositoriesIndexRoute
+  '/api/v1/internal/jobs/tick': typeof ApiV1InternalJobsTickRoute
   '/api/v1/repositories/$repositoryId/branches': typeof ApiV1RepositoriesRepositoryIdBranchesRoute
+  '/api/v1/repositories/$repositoryId/search': typeof ApiV1RepositoriesRepositoryIdSearchRoute
+  '/api/v1/repositories/$repositoryId/stats': typeof ApiV1RepositoriesRepositoryIdStatsRoute
+  '/api/v1/repositories/$repositoryId/sync': typeof ApiV1RepositoriesRepositoryIdSyncRoute
+  '/api/v1/repositories/$repositoryId': typeof ApiV1RepositoriesRepositoryIdIndexRoute
+  '/api/v1/repositories/$repositoryId/files/content': typeof ApiV1RepositoriesRepositoryIdFilesContentRoute
+  '/api/v1/repositories/$repositoryId/files/tree': typeof ApiV1RepositoriesRepositoryIdFilesTreeRoute
+  '/api/v1/repositories/$repositoryId/jobs/$jobId': typeof ApiV1RepositoriesRepositoryIdJobsJobIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -135,7 +205,15 @@ export interface FileRoutesById {
   '/api/v1/repositories/$repositoryId': typeof ApiV1RepositoriesRepositoryIdRouteWithChildren
   '/api/v1/repositories/demo': typeof ApiV1RepositoriesDemoRoute
   '/api/v1/repositories/': typeof ApiV1RepositoriesIndexRoute
+  '/api/v1/internal/jobs/tick': typeof ApiV1InternalJobsTickRoute
   '/api/v1/repositories/$repositoryId/branches': typeof ApiV1RepositoriesRepositoryIdBranchesRoute
+  '/api/v1/repositories/$repositoryId/search': typeof ApiV1RepositoriesRepositoryIdSearchRoute
+  '/api/v1/repositories/$repositoryId/stats': typeof ApiV1RepositoriesRepositoryIdStatsRoute
+  '/api/v1/repositories/$repositoryId/sync': typeof ApiV1RepositoriesRepositoryIdSyncRoute
+  '/api/v1/repositories/$repositoryId/': typeof ApiV1RepositoriesRepositoryIdIndexRoute
+  '/api/v1/repositories/$repositoryId/files/content': typeof ApiV1RepositoriesRepositoryIdFilesContentRoute
+  '/api/v1/repositories/$repositoryId/files/tree': typeof ApiV1RepositoriesRepositoryIdFilesTreeRoute
+  '/api/v1/repositories/$repositoryId/jobs/$jobId': typeof ApiV1RepositoriesRepositoryIdJobsJobIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -152,7 +230,15 @@ export interface FileRouteTypes {
     | '/api/v1/repositories/$repositoryId'
     | '/api/v1/repositories/demo'
     | '/api/v1/repositories/'
+    | '/api/v1/internal/jobs/tick'
     | '/api/v1/repositories/$repositoryId/branches'
+    | '/api/v1/repositories/$repositoryId/search'
+    | '/api/v1/repositories/$repositoryId/stats'
+    | '/api/v1/repositories/$repositoryId/sync'
+    | '/api/v1/repositories/$repositoryId/'
+    | '/api/v1/repositories/$repositoryId/files/content'
+    | '/api/v1/repositories/$repositoryId/files/tree'
+    | '/api/v1/repositories/$repositoryId/jobs/$jobId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -164,10 +250,17 @@ export interface FileRouteTypes {
     | '/api/v1/github/status'
     | '/api/v1/health/live'
     | '/api/v1/health/ready'
-    | '/api/v1/repositories/$repositoryId'
     | '/api/v1/repositories/demo'
     | '/api/v1/repositories'
+    | '/api/v1/internal/jobs/tick'
     | '/api/v1/repositories/$repositoryId/branches'
+    | '/api/v1/repositories/$repositoryId/search'
+    | '/api/v1/repositories/$repositoryId/stats'
+    | '/api/v1/repositories/$repositoryId/sync'
+    | '/api/v1/repositories/$repositoryId'
+    | '/api/v1/repositories/$repositoryId/files/content'
+    | '/api/v1/repositories/$repositoryId/files/tree'
+    | '/api/v1/repositories/$repositoryId/jobs/$jobId'
   id:
     | '__root__'
     | '/'
@@ -182,7 +275,15 @@ export interface FileRouteTypes {
     | '/api/v1/repositories/$repositoryId'
     | '/api/v1/repositories/demo'
     | '/api/v1/repositories/'
+    | '/api/v1/internal/jobs/tick'
     | '/api/v1/repositories/$repositoryId/branches'
+    | '/api/v1/repositories/$repositoryId/search'
+    | '/api/v1/repositories/$repositoryId/stats'
+    | '/api/v1/repositories/$repositoryId/sync'
+    | '/api/v1/repositories/$repositoryId/'
+    | '/api/v1/repositories/$repositoryId/files/content'
+    | '/api/v1/repositories/$repositoryId/files/tree'
+    | '/api/v1/repositories/$repositoryId/jobs/$jobId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -198,6 +299,7 @@ export interface RootRouteChildren {
   ApiV1RepositoriesRepositoryIdRoute: typeof ApiV1RepositoriesRepositoryIdRouteWithChildren
   ApiV1RepositoriesDemoRoute: typeof ApiV1RepositoriesDemoRoute
   ApiV1RepositoriesIndexRoute: typeof ApiV1RepositoriesIndexRoute
+  ApiV1InternalJobsTickRoute: typeof ApiV1InternalJobsTickRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -286,6 +388,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1RepositoriesDemoRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/internal/jobs/tick': {
+      id: '/api/v1/internal/jobs/tick'
+      path: '/api/v1/internal/jobs/tick'
+      fullPath: '/api/v1/internal/jobs/tick'
+      preLoaderRoute: typeof ApiV1InternalJobsTickRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/repositories/$repositoryId/': {
+      id: '/api/v1/repositories/$repositoryId/'
+      path: '/'
+      fullPath: '/api/v1/repositories/$repositoryId/'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdIndexRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
     '/api/v1/repositories/$repositoryId/branches': {
       id: '/api/v1/repositories/$repositoryId/branches'
       path: '/branches'
@@ -293,17 +409,80 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdBranchesRouteImport
       parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
     }
+    '/api/v1/repositories/$repositoryId/search': {
+      id: '/api/v1/repositories/$repositoryId/search'
+      path: '/search'
+      fullPath: '/api/v1/repositories/$repositoryId/search'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdSearchRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
+    '/api/v1/repositories/$repositoryId/stats': {
+      id: '/api/v1/repositories/$repositoryId/stats'
+      path: '/stats'
+      fullPath: '/api/v1/repositories/$repositoryId/stats'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdStatsRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
+    '/api/v1/repositories/$repositoryId/sync': {
+      id: '/api/v1/repositories/$repositoryId/sync'
+      path: '/sync'
+      fullPath: '/api/v1/repositories/$repositoryId/sync'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdSyncRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
+    '/api/v1/repositories/$repositoryId/files/content': {
+      id: '/api/v1/repositories/$repositoryId/files/content'
+      path: '/files/content'
+      fullPath: '/api/v1/repositories/$repositoryId/files/content'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdFilesContentRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
+    '/api/v1/repositories/$repositoryId/files/tree': {
+      id: '/api/v1/repositories/$repositoryId/files/tree'
+      path: '/files/tree'
+      fullPath: '/api/v1/repositories/$repositoryId/files/tree'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdFilesTreeRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
+    '/api/v1/repositories/$repositoryId/jobs/$jobId': {
+      id: '/api/v1/repositories/$repositoryId/jobs/$jobId'
+      path: '/jobs/$jobId'
+      fullPath: '/api/v1/repositories/$repositoryId/jobs/$jobId'
+      preLoaderRoute: typeof ApiV1RepositoriesRepositoryIdJobsJobIdRouteImport
+      parentRoute: typeof ApiV1RepositoriesRepositoryIdRoute
+    }
   }
 }
 
 interface ApiV1RepositoriesRepositoryIdRouteChildren {
   ApiV1RepositoriesRepositoryIdBranchesRoute: typeof ApiV1RepositoriesRepositoryIdBranchesRoute
+  ApiV1RepositoriesRepositoryIdSearchRoute: typeof ApiV1RepositoriesRepositoryIdSearchRoute
+  ApiV1RepositoriesRepositoryIdStatsRoute: typeof ApiV1RepositoriesRepositoryIdStatsRoute
+  ApiV1RepositoriesRepositoryIdSyncRoute: typeof ApiV1RepositoriesRepositoryIdSyncRoute
+  ApiV1RepositoriesRepositoryIdIndexRoute: typeof ApiV1RepositoriesRepositoryIdIndexRoute
+  ApiV1RepositoriesRepositoryIdFilesContentRoute: typeof ApiV1RepositoriesRepositoryIdFilesContentRoute
+  ApiV1RepositoriesRepositoryIdFilesTreeRoute: typeof ApiV1RepositoriesRepositoryIdFilesTreeRoute
+  ApiV1RepositoriesRepositoryIdJobsJobIdRoute: typeof ApiV1RepositoriesRepositoryIdJobsJobIdRoute
 }
 
 const ApiV1RepositoriesRepositoryIdRouteChildren: ApiV1RepositoriesRepositoryIdRouteChildren =
   {
     ApiV1RepositoriesRepositoryIdBranchesRoute:
       ApiV1RepositoriesRepositoryIdBranchesRoute,
+    ApiV1RepositoriesRepositoryIdSearchRoute:
+      ApiV1RepositoriesRepositoryIdSearchRoute,
+    ApiV1RepositoriesRepositoryIdStatsRoute:
+      ApiV1RepositoriesRepositoryIdStatsRoute,
+    ApiV1RepositoriesRepositoryIdSyncRoute:
+      ApiV1RepositoriesRepositoryIdSyncRoute,
+    ApiV1RepositoriesRepositoryIdIndexRoute:
+      ApiV1RepositoriesRepositoryIdIndexRoute,
+    ApiV1RepositoriesRepositoryIdFilesContentRoute:
+      ApiV1RepositoriesRepositoryIdFilesContentRoute,
+    ApiV1RepositoriesRepositoryIdFilesTreeRoute:
+      ApiV1RepositoriesRepositoryIdFilesTreeRoute,
+    ApiV1RepositoriesRepositoryIdJobsJobIdRoute:
+      ApiV1RepositoriesRepositoryIdJobsJobIdRoute,
   }
 
 const ApiV1RepositoriesRepositoryIdRouteWithChildren =
@@ -325,6 +504,7 @@ const rootRouteChildren: RootRouteChildren = {
     ApiV1RepositoriesRepositoryIdRouteWithChildren,
   ApiV1RepositoriesDemoRoute: ApiV1RepositoriesDemoRoute,
   ApiV1RepositoriesIndexRoute: ApiV1RepositoriesIndexRoute,
+  ApiV1InternalJobsTickRoute: ApiV1InternalJobsTickRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

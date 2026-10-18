@@ -142,6 +142,27 @@ export class GitHubClient {
     return response.data.sha;
   }
 
+  /**
+   * The recursive git tree for a commit.
+   *
+   * One or two calls covers an entire repository, which is why ingestion uses
+   * this rather than walking the contents API directory by directory.
+   *
+   * GitHub truncates very large trees and sets `truncated: true`; the caller
+   * must treat that as a hard limit rather than silently indexing a partial
+   * repository and calling it complete.
+   */
+  async getTree(owner: string, repo: string, commitSha: string, options: RequestOptions = {}) {
+    const path = `/repos/${encodeURIComponent(assertOwner(owner))}/${encodeURIComponent(assertRepo(repo))}/git/trees/${encodeURIComponent(commitSha)}?recursive=1`;
+    return this.request<GitHubTree>(path, options);
+  }
+
+  /** A single file's contents as a blob. */
+  async getBlob(owner: string, repo: string, blobSha: string, options: RequestOptions = {}) {
+    const path = `/repos/${encodeURIComponent(assertOwner(owner))}/${encodeURIComponent(assertRepo(repo))}/git/blobs/${encodeURIComponent(blobSha)}`;
+    return this.request<GitHubBlob>(path, options);
+  }
+
   // -------------------------------------------------------------------------
   // Pagination
   // -------------------------------------------------------------------------
@@ -448,4 +469,28 @@ export interface GitHubBranch {
 export interface GitHubCommit {
   sha: string;
   commit: { message: string; author: { name: string; date: string } | null };
+}
+
+/** Entry in a recursive git tree. */
+export interface GitHubTreeEntry {
+  path: string;
+  mode: string;
+  type: "blob" | "tree" | "commit";
+  sha: string;
+  size?: number;
+  url?: string;
+}
+
+export interface GitHubTree {
+  sha: string;
+  /** True when GitHub truncated the tree; the result is incomplete. */
+  truncated: boolean;
+  tree: GitHubTreeEntry[];
+}
+
+export interface GitHubBlob {
+  sha: string;
+  size: number;
+  encoding: "utf-8" | "base64" | "none";
+  content: string;
 }

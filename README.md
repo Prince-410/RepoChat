@@ -1,54 +1,194 @@
 # RepoChat
 
-A light-themed UI for chatting with a codebase: a welcome page and a chat workspace
-with answers, numbered explanations, syntax-highlighted code, clickable file
-references with line numbers, source-confidence badges, chat history, repository
-sync, a resizable panel, and keyboard / screen-reader support.
+Ask questions about a GitHub repository and get answers that cite the exact
+files and line numbers they came from.
 
-> **Note:** this is a UI-only build. Answers, repositories, files, chat history and
-> figures are placeholder examples — no GitHub or AI service is connected yet.
+> **Status: Phases 0–3 of 7.** The backend is real and running end to end for
+> health, GitHub connection, repository registration, indexing and code search.
+> **The Lovable UI is unchanged and still placeholder content** — see _Progress_.
 
 ## Built with
 
-- TanStack Start v1 (React 19, Vite)
-- TypeScript
-- Tailwind CSS v4
-- shadcn/ui + Radix primitives
+- TanStack Start v1 (React 19, Vite) — UI **and** API in one service
+- TypeScript 5.8, Tailwind CSS v4, shadcn/ui
+- Supabase Postgres + pgvector
+- GitHub REST API, Google AI Studio (or any OpenAI-compatible provider)
+- Vitest
 
-## Run it locally
-
-You need Node.js 20+ and either [bun](https://bun.sh) or npm.
+## Quick start
 
 ```sh
-cd repo-chat
-bun install        # or: npm install
-bun run dev        # or: npm run dev
+npm install
+cp .env.example .env      # fill in SUPABASE_*, SESSION_SECRET, provider keys
+npm run db:migrate        # apply src/server/db/migrations/*.sql
+npm run check:env         # verify every credential actually works
+npm run dev               # http://localhost:8080
 ```
 
-Then open the printed URL (usually http://localhost:8080).
+`check:env` makes real provider calls rather than only checking that keys are
+present, which is how you catch a base URL that returns a sign-in page with
+HTTP 200. Run it whenever a request fails mysteriously.
+
+Full setup, migrations, OAuth and deployment: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
 
 ## Scripts
 
-| Command             | What it does                    |
-| ------------------- | ------------------------------- |
-| `bun run dev`       | Start the dev server            |
-| `bun run build`     | Production build                |
-| `bun run preview`   | Serve the production build      |
-| `bun run test`      | Run the test suite              |
-| `bun run lint`      | ESLint                          |
-| `bun run format`    | Prettier                        |
+| Command                | What it does                                     |
+| ---------------------- | ------------------------------------------------ |
+| `npm run dev`          | Start the dev server                             |
+| `npm run build`        | Production build (client + server)               |
+| `npm run preview`      | Serve the production build                       |
+| `npm run test`         | Test suite                                       |
+| `npm run lint`         | ESLint                                           |
+| `npm run format`       | Prettier                                         |
+| `npm run check:env`    | Verify credentials against the real providers    |
+| `npm run db:migrate`   | Apply SQL migrations                             |
+| `npm run verify:db`    | Integration smoke test against the real database |
+| `npm run smoke:api`    | HTTP smoke test against a running dev server     |
+| `npm run verify:index` | End-to-end indexing test (needs `npm run dev`)   |
+| `npm run db:sql "…"`   | Run one ad-hoc SQL query                         |
+| `npx tsc --noEmit`     | Type check                                       |
+
+## Providers
+
+Both adapters speak any OpenAI-compatible endpoint, so switching is a `.env`
+edit with no code change. This project is configured for **Google AI Studio**:
+
+```dotenv
+LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+LLM_MODEL=gemini-3.1-flash-lite
+EMBEDDING_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_DIMENSIONS=1536
+```
+
+`gemini-embedding-001` natively returns **3072**-dimension vectors but supports
+Matryoshka truncation, so the app requests **1536**. That matters: pgvector's
+HNSW index refuses more than 2000 dimensions, and requesting 3072 fails the
+migration outright. 1536 keeps HNSW available and halves vector storage to
+6 KB each.
+
+If you move to another model, update `EMBEDDING_DIMENSIONS` **and** apply a
+migration changing both `code_chunks.embedding` and `fn_match_chunks` — see
+`docs/DEPLOYMENT.md`. Both `check:env` and `/api/v1/health/ready` flag a width
+HNSW cannot hold.
 
 ## Where things live
 
 ```text
-src/routes/index.tsx          welcome page
-src/routes/chat.tsx           chat workspace
-src/routes/__root.tsx         shared layout, fonts, head metadata
-src/components/repo/          answer, code block, repository panel
-src/components/ui/            shadcn/ui primitives
-src/lib/mock-data.ts          placeholder content (repos, chats, answers)
-src/styles.css                theme tokens, spacing, focus styles
+src/routes/index.tsx              landing page          (unchanged Lovable UI)
+src/routes/chat.tsx               chat workspace        (unchanged Lovable UI)
+src/routes/api/v1/**              API routes - thin, no logic
+src/lib/mock-data.ts              PLACEHOLDER CONTENT - removed in Phase 5
+src/lib/api/client.ts             the one place the UI talks to the server
+src/server/config/env.ts          configuration + readiness reporting
+src/server/core/                  request pipeline, errors, sessions, crypto
+src/server/ingestion/             filtering, chunking, symbols, embeddings
+src/server/services/github/       GitHub REST, OAuth, repositories
+src/server/services/indexing/     index job lifecycle
+src/server/workers/runner.ts      background indexing loop
+src/server/db/                    PostgREST client + SQL migrations
+docs/                             architecture, API, security, deployment
 ```
 
-To swap in real data, replace the values in `src/lib/mock-data.ts` with fetches
-from your own backend, then wire the actions in `src/routes/chat.tsx`.
+## Documentation
+
+| Document                                     | Contents                                                     |
+| -------------------------------------------- | ------------------------------------------------------------ |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Why a single service, layering, data model, authorization    |
+| [docs/API.md](docs/API.md)                   | Full endpoint contract, error codes, SSE format, rate limits |
+| [docs/SECURITY.md](docs/SECURITY.md)         | What is enforced, and the gaps that remain                   |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)     | Supabase, migrations, OAuth, providers, Cloudflare           |
+
+## Progress
+
+| Phase | Scope                       | Status                                   |
+| ----- | --------------------------- | ---------------------------------------- |
+| 0     | Audit and plan              | ✅ Complete                              |
+| 1     | Backend foundation          | ✅ Complete                              |
+| 2     | GitHub integration          | ✅ Complete                              |
+| 3     | Indexing pipeline           | ✅ Code complete, end-to-end run pending |
+| 4     | RAG and answer engine       | ⬜ Next                                  |
+| 5     | Chat and UI wiring          | ⬜                                       |
+| 6     | Security and reliability    | ⬜                                       |
+| 7     | Verification and deployment | ⬜                                       |
+
+### Working today
+
+**Foundation (1)**
+
+- Single TypeScript service serving UI and `/api/v1` from one Nitro runtime
+- Configuration validated by zod, with fail-loud, secret-free startup errors
+- `GET /api/v1/health/live` and `GET /api/v1/health/ready`, the latter naming
+  every missing variable without echoing any value
+- Complete Postgres schema: sessions, repositories, index-job queue, files,
+  chunks with pgvector **and** full-text search, chats, messages, retrieval
+  diagnostics, webhook idempotency
+- Hybrid-retrieval RPCs enforcing session ownership **inside the database**
+- Signed HTTP-only guest sessions, AES-256-GCM credential encryption, HMAC
+  webhook and cookie signatures
+- CSRF defence, CORS allowlist, rate limiting, zod validation, 1 MB body cap
+- One error envelope; no stack traces, tokens, SQL or provider payloads leak
+
+**GitHub (2)**
+
+- OAuth with mandatory signed-`state` validation; the callback validates state
+  _before_ exchanging the code
+- Access tokens encrypted at rest, never returned to the client
+- REST client: bounded jittered retry, permanent errors never retried, real
+  `Retry-After` from rate-limit headers, ETag conditional requests, bounded
+  pagination
+- Repository registration, listing, removal, branch discovery
+- **The public demo repository works with no GitHub credential at all**
+- Cross-session access returns 404, never 403
+
+**Indexing (3)**
+
+- Path filtering: dependencies, build output, lockfiles, binaries and secret
+  filenames (`*.env`, `id_rsa`, …) are rejected before any network call
+- Binary detection from the first 8 KB, before parsing
+- Line-aware chunking where **every chunk's reported range is verified against
+  the source** — a mismatch throws rather than shipping a wrong citation
+- Heuristic symbol extraction across ~18 languages, used only to label a chunk
+- Real embeddings, batched, with the requested width verified on every response
+- Jobs are claimed atomically; a second index request reuses the active job
+- Incremental sync keyed on `content_hash`
+- Background worker, in-process or driven by a cron tick endpoint
+
+### Not working yet
+
+- No retrieval scoring, no LLM calls, **no answers**
+- **The UI is still entirely placeholder content** (`src/lib/mock-data.ts`):
+  fabricated repositories, chats, answers, citations, confidence scores, index
+  statistics and file tree, plus a `setTimeout` that simulates both answering
+  and syncing. It is removed in Phase 5. Nothing in it is real.
+
+## Known limitations
+
+- **Unauthenticated GitHub allows 60 requests/hour.** Indexing costs about one
+  request per indexable file, so the default demo (`pallets/itsdangerous`, 47
+  files) fits, but `pallets/flask` (70) and `psf/requests` (122) do not.
+  Connecting a GitHub account raises the limit to 5000/hour. `check:env`
+  estimates the budget and fails if a repository would exceed it.
+  Scaling fix, not yet built: fetch the repository tarball in one request.
+- Rate limiting is per-process, not distributed.
+- Symbol extraction is regex-based, not a parser. A wrong symbol name degrades a
+  label; it cannot corrupt a citation, because citations come from verified line
+  ranges.
+
+## Requirements
+
+Node.js 20+ (developed on 24). `bun.lock` is committed but `bun` is not
+required — `npm install` is what CI and this setup use.
+
+## Troubleshooting
+
+| Symptom                                       | Cause                                                                               |
+| --------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `503` from `/health/ready`                    | Missing configuration. The body lists the exact variable names.                     |
+| `CONFIG_INVALID` about `TOKEN_ENCRYPTION_KEY` | Not set, or not a base64-encoded 32-byte key. Needed only for private repos.        |
+| `403` on any `POST`/`PATCH`/`DELETE`          | Missing `x-repochat-request: 1`. The API client sets it.                            |
+| `GITHUB_RATE_LIMITED` while indexing          | 60/hour without a GitHub connection. Connect GitHub, or pick a smaller repository.  |
+| `vector` extension missing                    | Enable pgvector in the Supabase dashboard, then re-apply `0001_init.sql`.           |
+| Index job stays `queued`                      | The worker is disabled and no cron is calling `/api/v1/internal/jobs/tick`.         |
+| Client cannot reach `/api`                    | `VITE_API_BASE_URL` unset and the API is not same-origin. See `docs/DEPLOYMENT.md`. |
