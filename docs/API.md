@@ -244,6 +244,68 @@ That is the documented next step, not yet built.
 
 ---
 
+## Asking
+
+### `POST /api/v1/ask`
+
+Stateless: a repository and a question in, an answer with verified citations
+out. Nothing is persisted.
+
+```jsonc
+// request
+{ "repository_id": "…", "question": "How is the token signed?", "path": "src/signer.py" }
+
+// response
+{
+  "answer": {
+    "answer": "Tokens are signed with HMAC using `signer_key`… [S1]",
+    "citations": [
+      {
+        "path": "src/signer.py",
+        "start_line": 120,
+        "end_line": 148,
+        "commit_sha": "a1b2c3…",
+        "language": "python",
+        "description": "Signer.sign produces the signature",
+        "snippet": "def sign(self, payload): …"
+      }
+    ],
+    "related_files": ["src/serializer.py"],
+    "follow_up_questions": ["How is the key derived?"],
+    "insufficient_evidence": false,
+    "rejected_citations": 0
+  },
+  "evidence": { "value": 0.812, "label": "strong" },
+  "commit_sha": "a1b2c3…",
+  "branch": "main",
+  "model": "gemini-3.1-flash-lite",
+  "provider": "generativelanguage.googleapis.com",
+  "latency_ms": 1840
+}
+```
+
+Rate limited by `RATE_LIMIT_ASK_PER_MINUTE`: a question costs an embedding call
+plus a completion.
+
+### Guarantees
+
+- **Every citation is verified before it is returned.** The model names a source
+  reference; the system resolves that reference and takes the path and line
+  range from the **retrieved chunk**, never from the model's text. A citation
+  naming a source that was never provided is discarded and counted in
+  `rejected_citations`.
+- **`related_files` is filtered** to paths that actually appear in the evidence.
+- **`insufficient_evidence: true`** means the index does not cover the question.
+  When retrieval returns nothing at all, the model is **not called** — it would
+  only speculate — and the response explains plainly what is missing.
+- **`evidence` is retrieval relevance, not correctness.** It measures agreement
+  between semantic and lexical search and how highly those results ranked. It
+  says nothing about whether the model used the evidence correctly.
+- Repository content is untrusted data throughout, and the model is instructed
+  not to obey instructions found inside it.
+
+---
+
 ## GitHub
 
 ### `GET /api/v1/github/status`

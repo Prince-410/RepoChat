@@ -36,13 +36,42 @@ export interface ApiContext<P> {
   cookies: string[];
 }
 
+export type RateLimitProfile = "default" | "read" | "write" | "ask" | "strict";
+
 export interface ApiRouteOptions {
-  /** Requests per minute. Defaults to `RATE_LIMIT_PER_MINUTE`. */
-  rateLimitPerMinute?: number;
+  /**
+   * Explicit requests per minute. Overrides `rateLimitProfile`. Resolved inside
+   * the request rather than at module load, because reading configuration
+   * during module evaluation would run before the environment is available.
+   */
+  rateLimitPerMinute?: number | undefined;
+  /** Named limit resolved from configuration at request time. */
+  rateLimitProfile?: RateLimitProfile | undefined;
   /** Set false for endpoints that must work before a session exists. */
   requiresSession?: boolean;
   /** Log the client IP alongside the session id. */
   logClientAddress?: boolean;
+}
+
+function resolveRateLimit(options: ApiRouteOptions): number {
+  if (options.rateLimitPerMinute !== undefined) return options.rateLimitPerMinute;
+  try {
+    const env = getServerEnv();
+    switch (options.rateLimitProfile) {
+      case "ask":
+        // Asking costs an embedding call and a completion; it is by far the
+        // most expensive thing this service does.
+        return env.RATE_LIMIT_ASK_PER_MINUTE;
+      case "write":
+        return Math.min(env.RATE_LIMIT_PER_MINUTE, 10);
+      case "strict":
+        return 5;
+      default:
+        return env.RATE_LIMIT_PER_MINUTE;
+    }
+  } catch {
+    return 60;
+  }
 }
 
 type Handler<P> = (ctx: ApiContext<P>) => Promise<Response> | Response;
@@ -253,7 +282,7 @@ export function apiRoute<Params>(
       sessionResult = options.requiresSession === false ? undefined : await ensureSession(request);
 
       if (sessionResult) {
-        const limit = options.rateLimitPerMinute ?? getServerEnv().RATE_LIMIT_PER_MINUTE;
+        const limit = resolveRateLimit(options);
         const key = `${routeKey}:${method}:${clientAddress(request)}:${sessionResult.session.id}`;
         const verdict = consumeRateLimit(key, limit);
         if (!verdict.allowed) {

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ChatRouteImport } from './routes/chat'
+import { Route as ApiV1AskRouteImport } from './routes/api/v1/ask'
 import { Route as ApiV1GithubCallbackRouteImport } from './routes/api/v1/github/callback'
 import { Route as ApiV1GithubConnectRouteImport } from './routes/api/v1/github/connect'
 import { Route as ApiV1GithubDisconnectRouteImport } from './routes/api/v1/github/disconnect'
@@ -39,6 +40,11 @@ const IndexRoute = IndexRouteImport.update({
 const ChatRoute = ChatRouteImport.update({
   id: '/chat',
   path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1AskRoute = ApiV1AskRouteImport.update({
+  id: '/api/v1/ask',
+  path: '/api/v1/ask',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1GithubCallbackRoute = ApiV1GithubCallbackRouteImport.update({
@@ -149,6 +155,7 @@ const ApiV1RepositoriesRepositoryIdJobsJobIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
+  '/api/v1/ask': typeof ApiV1AskRoute
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
@@ -172,6 +179,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
+  '/api/v1/ask': typeof ApiV1AskRoute
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
@@ -195,6 +203,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
+  '/api/v1/ask': typeof ApiV1AskRoute
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
@@ -220,6 +229,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/chat'
+    | '/api/v1/ask'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
     | '/api/v1/github/disconnect'
@@ -243,6 +253,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/chat'
+    | '/api/v1/ask'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
     | '/api/v1/github/disconnect'
@@ -265,6 +276,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/chat'
+    | '/api/v1/ask'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
     | '/api/v1/github/disconnect'
@@ -289,6 +301,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ChatRoute: typeof ChatRoute
+  ApiV1AskRoute: typeof ApiV1AskRoute
   ApiV1GithubCallbackRoute: typeof ApiV1GithubCallbackRoute
   ApiV1GithubConnectRoute: typeof ApiV1GithubConnectRoute
   ApiV1GithubDisconnectRoute: typeof ApiV1GithubDisconnectRoute
@@ -316,6 +329,13 @@ declare module '@tanstack/react-router' {
       path: '/chat'
       fullPath: '/chat'
       preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/ask': {
+      id: '/api/v1/ask'
+      path: '/api/v1/ask'
+      fullPath: '/api/v1/ask'
+      preLoaderRoute: typeof ApiV1AskRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/github/callback': {
@@ -493,6 +513,7 @@ const ApiV1RepositoriesRepositoryIdRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ChatRoute: ChatRoute,
+  ApiV1AskRoute: ApiV1AskRoute,
   ApiV1GithubCallbackRoute: ApiV1GithubCallbackRoute,
   ApiV1GithubConnectRoute: ApiV1GithubConnectRoute,
   ApiV1GithubDisconnectRoute: ApiV1GithubDisconnectRoute,

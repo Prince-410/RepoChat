@@ -108,8 +108,8 @@ docs/                             architecture, API, security, deployment
 | 1     | Backend foundation          | ✅ Complete                              |
 | 2     | GitHub integration          | ✅ Complete                              |
 | 3     | Indexing pipeline           | ✅ Code complete, end-to-end run pending |
-| 4     | RAG and answer engine       | ⬜ Next                                  |
-| 5     | Chat and UI wiring          | ⬜                                       |
+| 4     | RAG and answer engine       | ✅ Code complete, end-to-end run pending |
+| 5     | Chat and UI wiring          | ⬜ Next                                  |
 | 6     | Security and reliability    | ⬜                                       |
 | 7     | Verification and deployment | ⬜                                       |
 
@@ -155,9 +155,25 @@ docs/                             architecture, API, security, deployment
 - Incremental sync keyed on `content_hash`
 - Background worker, in-process or driven by a cron tick endpoint
 
+**Answers (4)**
+
+- Hybrid retrieval: vector and lexical results fused with Reciprocal Rank
+  Fusion, so a chunk found by both methods outranks one found by either
+- Deterministic query planning — a question naming a file or symbol is
+  narrowed accordingly, with no model call in the path
+- Overlapping chunks are merged rather than sent twice, under a hard character
+  budget
+- `POST /api/v1/ask` returns an answer with citations the **system** verified
+- The model is never asked to produce a line range. It names a source
+  reference; the path, line range and snippet are taken from the retrieved
+  chunk, so a hallucinated citation cannot survive verification
+- When retrieval finds nothing, the model is **not called at all** — a
+  speculative answer is the exact failure this product must not have
+- Repository content is fenced, labelled untrusted, and the system prompt
+  instructs the model to analyse rather than obey it
+
 ### Not working yet
 
-- No retrieval scoring, no LLM calls, **no answers**
 - **The UI is still entirely placeholder content** (`src/lib/mock-data.ts`):
   fabricated repositories, chats, answers, citations, confidence scores, index
   statistics and file tree, plus a `setTimeout` that simulates both answering

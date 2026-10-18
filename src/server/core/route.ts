@@ -29,6 +29,7 @@
  */
 
 import type { ApiContext, ApiRouteOptions } from "./http";
+export type { ApiRouteOptions, RateLimitProfile } from "./http";
 import { z, type ZodType } from "zod";
 
 /** Everything a route handler is allowed to use, resolved from the HTTP layer. */
