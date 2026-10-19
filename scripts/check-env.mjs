@@ -17,6 +17,17 @@ for (const line of readFileSync(".env", "utf8").split("\n")) {
   if (match) env[match[1]] = match[2].trim();
 }
 
+// A variable already in the environment wins over `.env`.
+//
+// This is what makes the script usable on a deployment platform, where
+// credentials are injected as real environment variables and there is no `.env`
+// file to read at all - without this, a production check would fail on missing
+// keys that are plainly present. It also lets a single check be pointed at a
+// stub provider without editing the file.
+for (const key of Object.keys(env)) {
+  if (process.env[key] !== undefined) env[key] = process.env[key];
+}
+
 let failures = 0;
 const ok = (m) => console.log(`   PASS  ${m}`);
 const bad = (m) => {
@@ -35,6 +46,36 @@ function post(url, body, apiKey) {
     },
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * Whether a provider status means "come back later" rather than
+ * "this is set up wrong".
+ *
+ * 401 and 403 are excluded deliberately: those are what a wrong key looks like,
+ * and they must keep failing loudly. A quota or an outage is a condition of the
+ * moment, not of the configuration.
+ */
+function transient(status) {
+  return status === 429 || status === 408 || (status >= 500 && status <= 599);
+}
+
+/**
+ * Reports a throttle or outage without calling it a broken setup.
+ *
+ * These checks exist to catch a bad key before an index run costs real time.
+ * Telling someone their embedding configuration is wrong when the provider
+ * simply answered "slow down" costs more trust than the check earns.
+ */
+function rateLimited(what, status, message) {
+  const why =
+    status === 429 ? "rate limited" : status === 408 ? "timed out" : "temporarily unavailable";
+  console.log(
+    `  WARN  ${what} answered HTTP ${status} - ${why}, not misconfigured.\n` +
+      `        ${(message ?? "no detail").slice(0, 160)}\n` +
+      "        This check could not confirm the provider. It will pass once the\n" +
+      "        provider recovers; indexing already retries these with backoff.",
+  );
 }
 
 /**
@@ -108,6 +149,12 @@ if (!embBase || !env["EMBEDDING_API_KEY"]) {
   const { json, html } = await readJson(res);
   if (html !== undefined) {
     bad(`responded with non-JSON content - EMBEDDING_BASE_URL is not an API endpoint (${html})`);
+  } else if (transient(res.status)) {
+    // A rate limit is not a misconfiguration. The key was accepted - a bad key
+    // gets 401 or 403 - so the endpoint, model and dimensions are all fine and
+    // the check simply landed inside a busy window. Calling that a failure
+    // trains people to ignore this script, which is the opposite of its job.
+    rateLimited("embedding", res.status, json?.error?.message);
   } else if (!res.ok) {
     bad(`HTTP ${res.status} - ${(json?.error?.message ?? "unknown").slice(0, 200)}`);
   } else {
@@ -146,6 +193,8 @@ if (!env["LLM_API_KEY"]) {
   const { json, html } = await readJson(res);
   if (html !== undefined) {
     bad(`responded with non-JSON content - LLM_BASE_URL is not an API endpoint (${html})`);
+  } else if (transient(res.status)) {
+    rateLimited("LLM", res.status, json?.error?.message);
   } else if (!res.ok) {
     bad(`HTTP ${res.status} - ${(json?.error?.message ?? "unknown").slice(0, 200)}`);
   } else if (json?.choices?.[0]?.message?.content === undefined) {

@@ -32,6 +32,9 @@ import type {
 
 const CSRF_HEADER = "x-repochat-request";
 
+/** The one request that is exempt from waiting for a session. See `ensureSessionReady`. */
+const BOOTSTRAP_PATH = "/api/v1/session";
+
 export class ApiError extends Error {
   readonly code: string;
   readonly status: number;
@@ -106,6 +109,15 @@ export class ApiClient {
   private readonly baseUrl: string;
   private readonly fetcher: typeof fetch;
 
+  /**
+   * In-flight or completed session bootstrap, shared by every caller.
+   *
+   * `null` means "not started"; a promise means every request waits on the same
+   * one, so concurrent first calls cannot each mint a session. See
+   * `ensureSessionReady` for why that matters.
+   */
+  private sessionReady: Promise<void> | null = null;
+
   constructor(options: { baseUrl?: string; fetcher?: typeof fetch } = {}) {
     this.baseUrl = options.baseUrl ?? API_BASE_URL;
     this.fetcher = options.fetcher ?? ((input, init) => fetch(input, init));
@@ -115,7 +127,47 @@ export class ApiClient {
     return `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
   }
 
+  /**
+   * Obtains a session cookie before any data-creating request is issued.
+   *
+   * A first-time visitor has no cookie, and a page that loads data fires several
+   * calls at once. The server mints a session per cookie-less request and returns
+   * a different `Set-Cookie` with each, so the browser keeps one and the rest of
+   * the page's work lands in a session that no longer exists - a repository that
+   * was created successfully but then 404s on every read.
+   *
+   * Serialising the *first* request through one shared call removes the race. The
+   * cost is one extra request on a cold session and none afterwards, and it is
+   * deliberately fail-open: if the bootstrap cannot complete, requests still go
+   * out rather than leaving the page permanently blocked.
+   */
+  private async ensureSessionReady(): Promise<void> {
+    this.sessionReady ??= (async () => {
+      try {
+        const response = await this.fetcher(this.url("/api/v1/session"), {
+          method: "GET",
+          headers: { accept: "application/json" },
+          credentials: "include",
+        });
+        // Drain the body so the connection is reusable.
+        await response.text();
+      } catch {
+        // No session available. Not fatal - the request below will mint one,
+        // which is the old behaviour, so this is strictly no worse.
+      }
+    })();
+    return this.sessionReady;
+  }
+
+  /** Forgets the bootstrap, so the next request establishes a session again. */
+  resetSession(): void {
+    this.sessionReady = null;
+  }
+
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    // The bootstrap is itself a request; it must not wait on itself.
+    if (path !== BOOTSTRAP_PATH) await this.ensureSessionReady();
+
     const method = options.method ?? "GET";
     const headers: Record<string, string> = { accept: "application/json" };
     if (options.body !== undefined) headers["content-type"] = "application/json";
@@ -182,6 +234,10 @@ export class ApiClient {
     handlers: StreamHandlers,
     signal?: AbortSignal,
   ): Promise<void> {
+    // A stream creates a message, so it must not race the session bootstrap
+    // for the same reason `request` waits.
+    await this.ensureSessionReady();
+
     let response: Response;
     try {
       response = await this.fetcher(this.url(path), {

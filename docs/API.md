@@ -65,6 +65,29 @@ are sent with `credentials: "include"`.
 
 ---
 
+## Session
+
+### `GET /api/v1/session`
+
+Returns the current session: `{ id, is_anonymous, github_login }`. It creates
+nothing, and sets the session cookie on first contact.
+
+It exists so the browser can obtain that cookie **before** issuing any request
+that creates data. This is not a theoretical concern:
+
+- A first-time visitor has no cookie, and a page loading data fires several
+  requests at once.
+- `ensureSession` cannot merge cookie-less requests. It mints a session per
+  request, so each response carries a different `Set-Cookie` and the browser
+  keeps only the last one.
+- Everything the losing requests created belongs to a session nobody holds. In
+  practice: adding the demo repository returned 201, and every subsequent read of
+  it returned 404.
+
+The client calls this once, single-flighted, before fanning out. The invariant —
+concurrent calls must create exactly one session — is asserted in
+`src/test/api-client-session.test.ts`.
+
 ## Health
 
 ### `GET /api/v1/health/live`

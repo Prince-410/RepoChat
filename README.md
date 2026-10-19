@@ -3,13 +3,13 @@
 Ask questions about a GitHub repository and get answers that cite the exact
 files and line numbers they came from.
 
-> **Status: Phases 0–3 of 7.** The backend is real and running end to end for
+> **Status: Phases 0â€“3 of 7.** The backend is real and running end to end for
 > health, GitHub connection, repository registration, indexing and code search.
-> **The Lovable UI is unchanged and still placeholder content** — see _Progress_.
+> **The Lovable UI is unchanged and still placeholder content** â€” see _Progress_.
 
 ## Built with
 
-- TanStack Start v1 (React 19, Vite) — UI **and** API in one service
+- TanStack Start v1 (React 19, Vite) â€” UI **and** API in one service
 - TypeScript 5.8, Tailwind CSS v4, shadcn/ui
 - Supabase Postgres + pgvector
 - GitHub REST API, Google AI Studio (or any OpenAI-compatible provider)
@@ -33,22 +33,23 @@ Full setup, migrations, OAuth and deployment: **[docs/DEPLOYMENT.md](docs/DEPLOY
 
 ## Scripts
 
-| Command                | What it does                                         |
-| ---------------------- | ---------------------------------------------------- |
-| `npm run dev`          | Start the dev server                                 |
-| `npm run build`        | Production build (client + server)                   |
-| `npm run preview`      | Serve the production build                           |
-| `npm run test`         | Test suite                                           |
-| `npm run lint`         | ESLint                                               |
-| `npm run format`       | Prettier                                             |
-| `npm run check:env`    | Verify credentials against the real providers        |
-| `npm run db:migrate`   | Apply SQL migrations                                 |
-| `npm run verify:db`    | Integration smoke test against the real database     |
-| `npm run smoke:api`    | HTTP smoke test against a running dev server         |
-| `npm run e2e`          | Full end-to-end: index a repo, ask, verify citations |
-| `npm run verify:index` | End-to-end indexing test (needs `npm run dev`)       |
-| `npm run db:sql "…"`   | Run one ad-hoc SQL query                             |
-| `npx tsc --noEmit`     | Type check                                           |
+| Command                  | What it does                                         |
+| ------------------------ | ---------------------------------------------------- |
+| `npm run dev`            | Start the dev server                                 |
+| `npm run build`          | Production build (client + server)                   |
+| `npm run preview`        | Serve the production build                           |
+| `npm run test`           | Test suite                                           |
+| `npm run lint`           | ESLint                                               |
+| `npm run format`         | Prettier                                             |
+| `npm run check:env`      | Verify credentials against the real providers        |
+| `npm run db:migrate`     | Apply SQL migrations                                 |
+| `npm run verify:db`      | Integration smoke test against the real database     |
+| `npm run smoke:api`      | HTTP smoke test against a running dev server         |
+| `npm run e2e`            | Full end-to-end: index a repo, ask, verify citations |
+| `npm run verify:index`   | End-to-end indexing test (needs `npm run dev`)       |
+| `npm run audit:frontend` | Drive the real UI in Chrome and report what breaks   |
+| `npm run db:sql "â€¦"`   | Run one ad-hoc SQL query                             |
+| `npx tsc --noEmit`       | Type check                                           |
 
 ## Providers
 
@@ -70,7 +71,7 @@ migration outright. 1536 keeps HNSW available and halves vector storage to
 6 KB each.
 
 If you move to another model, update `EMBEDDING_DIMENSIONS` **and** apply a
-migration changing both `code_chunks.embedding` and `fn_match_chunks` — see
+migration changing both `code_chunks.embedding` and `fn_match_chunks` â€” see
 `docs/DEPLOYMENT.md`. Both `check:env` and `/api/v1/health/ready` flag a width
 HNSW cannot hold.
 
@@ -103,16 +104,16 @@ docs/                             architecture, API, security, deployment
 
 ## Progress
 
-| Phase | Scope                       | Status                 |
-| ----- | --------------------------- | ---------------------- |
-| 0     | Audit and plan              | ✅ Complete            |
-| 1     | Backend foundation          | ✅ Complete            |
-| 2     | GitHub integration          | ✅ Complete            |
-| 3     | Indexing pipeline           | ✅ Verified end to end |
-| 4     | RAG and answer engine       | ✅ Verified end to end |
-| 5     | Chat and UI wiring          | ✅ Complete            |
-| 6     | Security and reliability    | ✅ Complete            |
-| 7     | Verification and deployment | ✅ Complete            |
+| Phase | Scope                       | Status                  |
+| ----- | --------------------------- | ----------------------- |
+| 0     | Audit and plan              | âœ… Complete            |
+| 1     | Backend foundation          | âœ… Complete            |
+| 2     | GitHub integration          | âœ… Complete            |
+| 3     | Indexing pipeline           | âœ… Verified end to end |
+| 4     | RAG and answer engine       | âœ… Verified end to end |
+| 5     | Chat and UI wiring          | âœ… Complete            |
+| 6     | Security and reliability    | âœ… Complete            |
+| 7     | Verification and deployment | âœ… Complete            |
 
 ### Working today
 
@@ -146,10 +147,10 @@ docs/                             architecture, API, security, deployment
 **Indexing (3)**
 
 - Path filtering: dependencies, build output, lockfiles, binaries and secret
-  filenames (`*.env`, `id_rsa`, …) are rejected before any network call
+  filenames (`*.env`, `id_rsa`, â€¦) are rejected before any network call
 - Binary detection from the first 8 KB, before parsing
 - Line-aware chunking where **every chunk's reported range is verified against
-  the source** — a mismatch throws rather than shipping a wrong citation
+  the source** â€” a mismatch throws rather than shipping a wrong citation
 - Heuristic symbol extraction across ~18 languages, used only to label a chunk
 - Real embeddings, batched, with the requested width verified on every response
 - Jobs are claimed atomically; a second index request reuses the active job
@@ -160,7 +161,7 @@ docs/                             architecture, API, security, deployment
 
 - Hybrid retrieval: vector and lexical results fused with Reciprocal Rank
   Fusion, so a chunk found by both methods outranks one found by either
-- Deterministic query planning — a question naming a file or symbol is
+- Deterministic query planning â€” a question naming a file or symbol is
   narrowed accordingly, with no model call in the path
 - Overlapping chunks are merged rather than sent twice, under a hard character
   budget
@@ -168,7 +169,7 @@ docs/                             architecture, API, security, deployment
 - The model is never asked to produce a line range. It names a source
   reference; the path, line range and snippet are taken from the retrieved
   chunk, so a hallucinated citation cannot survive verification
-- When retrieval finds nothing, the model is **not called at all** — a
+- When retrieval finds nothing, the model is **not called at all** â€” a
   speculative answer is the exact failure this product must not have
 - Repository content is fenced, labelled untrusted, and the system prompt
   instructs the model to analyse rather than obey it
@@ -178,14 +179,14 @@ docs/                             architecture, API, security, deployment
 - Conversations persist to the database, owned by the session rather than by a
   GitHub identity, and every message records the repository, branch and commit
   SHA it was answered from
-- Answers stream over SSE: `start → status → delta* → final → done`
+- Answers stream over SSE: `start â†’ status â†’ delta* â†’ final â†’ done`
 - **An interrupted stream is never saved as a complete answer.** It is recorded
   as `interrupted` with whatever text arrived, and `answer` stays null, so a
   reopened chat can tell "this is the answer" from "this got cut off"
 - Ownership is checked before the response headers are sent, so a foreign chat
   is a 404 rather than a 200 whose body contains an error event
 - Eight codebase actions run the same retrieval and citation verification as a
-  normal question — they are real operations, not canned prompts
+  normal question â€” they are real operations, not canned prompts
 - `src/lib/mock-data.ts` is **deleted**. Repositories, branches, chats,
   statistics and the file tree all come from the API; the `setTimeout` that
   simulated answering and syncing is gone
@@ -209,16 +210,16 @@ trusting them, and each was invisible in the logs:
   disabled the limiter. Forwarded headers are now ignored unless
   `TRUSTED_PROXY_HEADERS=true`; bucketing rests on the unforgeable session id.
 - **Duplicated file lines.** `files/content` concatenated overlapping chunks, so
-  the overlap was repeated and every later line number shifted — a citation
+  the overlap was repeated and every later line number shifted â€” a citation
   saying line 51 could point at the wrong line. Reassembly now keys on the
   absolute line number and is tested byte-for-byte against the source.
 
 Integration tests (`src/test/integration/`):
 
-- **Request pipeline (32)** — CSRF, CORS, rate limiting, body caps, validation,
+- **Request pipeline (32)** â€” CSRF, CORS, rate limiting, body caps, validation,
   the error boundary and response headers, exercised through the real `apiRoute`
   wrapper every `/api/v1` handler passes through.
-- **Tenant isolation (5)** — against the **live database**: two sessions, one
+- **Tenant isolation (5)** â€” against the **live database**: two sessions, one
   probe repository, and assertions that the second cannot read, list or delete
   it.
 
@@ -248,7 +249,7 @@ citations, both verified byte-for-byte against the indexed source.
 ### Provider resilience and a shared GitHub token
 
 - **429 is now treated as a rate limit, not a blip.** The embedding client
-  backed off 250 ms then 500 ms — three attempts inside the same window the
+  backed off 250 ms then 500 ms â€” three attempts inside the same window the
   provider is counting, so a free-tier run failed for reasons unrelated to the
   code. It now honours `Retry-After`, backs off from a 5-second floor with
   jitter across five attempts for a 429, keeps the short policy for transient
@@ -271,17 +272,30 @@ citations, both verified byte-for-byte against the indexed source.
   HMAC over the raw body before parsing, is idempotent per delivery, and only
   re-indexes the branch a session actually indexes. It is the one endpoint that
   skips CSRF and the session, and says so in its own file header.
-- **
-  pm run scan:secrets and .github/workflows/verify.yml.** Credential
+- **The client establishes a session before doing anything that creates data.**
+  A first-time visitor fires several API calls at once with no cookie, and the
+  server mints a session per cookie-less request — each response carried a
+  different `Set-Cookie` and the browser kept one. Everything the losing
+  requests created became unreachable: adding the demo repository returned 201
+  and every read of it then 404'd. `GET /api/v1/session` is called once,
+  single-flighted, before any fan-out.
+- **`npm run scan:secrets` and `.github/workflows/verify.yml`.** Credential
   shapes in source, and server imports or secrets in the built browser bundle. A
-  file may opt out with // secret-scan: allow <reason>, which is reported
+  file may opt out with `// secret-scan: allow <reason>`, which is reported
   rather than silently skipped.
+- **`npm run audit:frontend`.** Drives the real UI in real Chrome and reports
+  console errors, failed requests, dead navigation and broken flows. It found the
+  session bug above; the backend tests could not, because the damage happens in
+  the browser's cookie jar. Needs `npm run dev` running, and takes a few minutes
+  because it waits for a real index. It separates **defects** (something the code
+  got wrong) from **observations** (real but expected, like indexing being slow);
+  only defects fail the run, and `--strict` makes observations fail too.
 
 ### Not working yet
 
 - **The webhook re-index trigger is unit-tested, not observed live.** The
   endpoint, signature verification, idempotency and branch scoping all have
-  tests, and the endpoint was verified over HTTP — unsigned and mis-signed
+  tests, and the endpoint was verified over HTTP â€” unsigned and mis-signed
   deliveries are refused with 403. But `GITHUB_WEBHOOK_SECRET` is unset, so it
   correctly fails closed and no real push has gone through. Set the secret and
   add the hook to finish that check.
@@ -301,10 +315,15 @@ citations, both verified byte-for-byte against the indexed source.
   Automated testing still spends the anonymous budget, so `npm run smoke:api`
   skips the repository-dependent checks and says so rather than reporting a
   pass it did not earn.
-- **The Google AI Studio free tier is quota-limited.** A probe embedding
-  succeeds, but a bulk indexing run hit `429 exceeded your current quota`
-  part-way through. A paid key, or a different provider, removes this.
-- Rate limiting is per-process, not distributed.
+- **The Google AI Studio free tier is quota-limited, and it is the main reason
+  indexing is slow.** Measured on the demo repository: **2m39s to index 58 chunks**
+  (`pallets/itsdangerous`), with embedding as the bottleneck. A bulk run during
+  that window returned `429 exceeded your current quota` part-way through. The
+  embedder retries these with backoff and honours `Retry-After`, so indexing
+  completes — it just takes minutes. `npm run check:env` reports a `429` or a
+  `5xx` as a **warning**, not a failure, because the key was accepted and the
+  setup is correct; only `401`/`403` (a genuinely wrong key) fails. Enabling
+  billing, or switching provider, removes the wait.
 - Symbol extraction is regex-based, not a parser. A wrong symbol name degrades a
   label; it cannot corrupt a citation, because citations come from verified line
   ranges.
@@ -312,7 +331,7 @@ citations, both verified byte-for-byte against the indexed source.
 ## Requirements
 
 Node.js 20+ (developed on 24). `bun.lock` is committed but `bun` is not
-required — `npm install` is what CI and this setup use.
+required â€” `npm install` is what CI and this setup use.
 
 ## Troubleshooting
 

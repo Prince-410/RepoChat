@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as ApiV1AskRouteImport } from './routes/api/v1/ask'
+import { Route as ApiV1SessionRouteImport } from './routes/api/v1/session'
 import { Route as ApiV1ChatsIndexRouteImport } from './routes/api/v1/chats/index'
 import { Route as ApiV1ChatsChatIdRouteImport } from './routes/api/v1/chats/$chatId'
 import { Route as ApiV1GithubCallbackRouteImport } from './routes/api/v1/github/callback'
@@ -49,6 +50,11 @@ const ChatRoute = ChatRouteImport.update({
 const ApiV1AskRoute = ApiV1AskRouteImport.update({
   id: '/api/v1/ask',
   path: '/api/v1/ask',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1SessionRoute = ApiV1SessionRouteImport.update({
+  id: '/api/v1/session',
+  path: '/api/v1/session',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1ChatsIndexRoute = ApiV1ChatsIndexRouteImport.update({
@@ -180,6 +186,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
   '/api/v1/ask': typeof ApiV1AskRoute
+  '/api/v1/session': typeof ApiV1SessionRoute
   '/api/v1/chats/$chatId': typeof ApiV1ChatsChatIdRouteWithChildren
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
@@ -208,6 +215,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
   '/api/v1/ask': typeof ApiV1AskRoute
+  '/api/v1/session': typeof ApiV1SessionRoute
   '/api/v1/chats/$chatId': typeof ApiV1ChatsChatIdRouteWithChildren
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
@@ -237,6 +245,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
   '/api/v1/ask': typeof ApiV1AskRoute
+  '/api/v1/session': typeof ApiV1SessionRoute
   '/api/v1/chats/$chatId': typeof ApiV1ChatsChatIdRouteWithChildren
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
@@ -267,6 +276,7 @@ export interface FileRouteTypes {
     | '/'
     | '/chat'
     | '/api/v1/ask'
+    | '/api/v1/session'
     | '/api/v1/chats/$chatId'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
@@ -295,6 +305,7 @@ export interface FileRouteTypes {
     | '/'
     | '/chat'
     | '/api/v1/ask'
+    | '/api/v1/session'
     | '/api/v1/chats/$chatId'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
@@ -323,6 +334,7 @@ export interface FileRouteTypes {
     | '/'
     | '/chat'
     | '/api/v1/ask'
+    | '/api/v1/session'
     | '/api/v1/chats/$chatId'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
@@ -352,6 +364,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ChatRoute: typeof ChatRoute
   ApiV1AskRoute: typeof ApiV1AskRoute
+  ApiV1SessionRoute: typeof ApiV1SessionRoute
   ApiV1ChatsChatIdRoute: typeof ApiV1ChatsChatIdRouteWithChildren
   ApiV1GithubCallbackRoute: typeof ApiV1GithubCallbackRoute
   ApiV1GithubConnectRoute: typeof ApiV1GithubConnectRoute
@@ -397,6 +410,13 @@ declare module '@tanstack/react-router' {
       path: '/api/v1/ask'
       fullPath: '/api/v1/ask'
       preLoaderRoute: typeof ApiV1AskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/session': {
+      id: '/api/v1/session'
+      path: '/api/v1/session'
+      fullPath: '/api/v1/session'
+      preLoaderRoute: typeof ApiV1SessionRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/chats/': {
@@ -578,6 +598,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ChatRoute: ChatRoute,
   ApiV1AskRoute: ApiV1AskRoute,
+  ApiV1SessionRoute: ApiV1SessionRoute,
   ApiV1ChatsChatIdRoute: ApiV1ChatsChatIdRouteWithChildren,
   ApiV1GithubCallbackRoute: ApiV1GithubCallbackRoute,
   ApiV1GithubConnectRoute: ApiV1GithubConnectRoute,
