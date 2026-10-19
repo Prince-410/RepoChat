@@ -152,7 +152,23 @@ export function assertSameOrigin(request: Request): void {
   if (origin) {
     const allowlist = allowedOrigins();
     const requestHost = new URL(request.url).host;
-    if (!allowlist.includes(origin) && !origin.endsWith(requestHost)) {
+
+    // Compared as parsed hosts, never as substrings. `origin.endsWith(host)`
+    // accepts any origin whose tail happens to match, so
+    // `https://notexample-localhost:8080` would pass a check meant for
+    // `http://localhost:8080`. A suffix match on a host is the wrong primitive;
+    // an exact host comparison is both correct and stricter.
+    let originHost: string;
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      throw new AppError("FORBIDDEN", {
+        message: "Request origin is not allowed.",
+        logReason: "origin header is not a parseable URL",
+      });
+    }
+
+    if (!allowlist.includes(origin) && originHost !== requestHost) {
       throw new AppError("FORBIDDEN", {
         message: "Request origin is not allowed.",
         logReason: `origin ${origin}`,

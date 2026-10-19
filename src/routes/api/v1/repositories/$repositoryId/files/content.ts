@@ -27,12 +27,14 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/files/c
               { getDb },
               { normalizeRepoPath },
               { detectLanguage },
+              { reassembleLines },
               { AppError },
             ] = await Promise.all([
               import("@/server/services/github/repository-service"),
               import("@/server/db/supabase"),
               import("@/server/services/github/identifiers"),
               import("@/server/ingestion/language"),
+              import("@/server/ingestion/reassemble"),
               import("@/server/core/errors"),
             ]);
 
@@ -93,23 +95,13 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/files/c
               .eq("path", path)
               .order("start_line", { ascending: true });
 
-            const chunks = (chunkRows ?? []) as { start_line: number; text: string }[];
+            const chunks = (chunkRows ?? []) as {
+              start_line: number;
+              end_line: number;
+              text: string;
+            }[];
 
-            const lines: string[] = [];
-            let cursor = 1;
-            for (const chunk of chunks) {
-              for (const line of chunk.text.split("\n")) {
-                if (lines.length + 1 < chunk.start_line) {
-                  // Should be unreachable; never silently drop lines.
-                  while (lines.length + 1 < chunk.start_line) lines.push("");
-                }
-                lines.push(line);
-                cursor += 1;
-              }
-            }
-            void cursor;
-
-            const content = lines.join("\n");
+            const content = reassembleLines(chunks);
             const truncated = content.length > MAX_RENDER_BYTES;
 
             return ok({

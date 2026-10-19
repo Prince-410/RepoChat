@@ -118,6 +118,16 @@ const schema = z.object({
   INDEX_WORKER_ENABLED: boolish.default(true),
   INDEX_WORKER_INTERVAL_MS: z.coerce.number().int().min(250).max(600000).default(2000),
   INDEX_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(2),
+
+  /**
+   * Believe `CF-Connecting-IP` / `X-Real-IP` as the caller's address.
+   *
+   * Off by default. Turn it on only when the service really is behind a proxy
+   * that overwrites those headers; otherwise a caller can send any value and
+   * the rate limiter buckets by whatever they sent. See
+   * `src/server/core/rate-limit.ts`.
+   */
+  TRUSTED_PROXY_HEADERS: boolish.default(false),
   INTERNAL_JOB_TICK_SECRET: z.preprocess(
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().min(16).optional(),

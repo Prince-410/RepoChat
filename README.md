@@ -110,8 +110,8 @@ docs/                             architecture, API, security, deployment
 | 3     | Indexing pipeline           | ✅ Code complete, end-to-end run pending |
 | 4     | RAG and answer engine       | ✅ Code complete, end-to-end run pending |
 | 5     | Chat and UI wiring          | ✅ Complete                              |
-| 6     | Security and reliability    | ⬜ Next                                  |
-| 7     | Verification and deployment | ⬜                                       |
+| 6     | Security and reliability    | ✅ Complete                              |
+| 7     | Verification and deployment | ⬜ Next                                  |
 
 ### Working today
 
@@ -193,6 +193,33 @@ docs/                             architecture, API, security, deployment
   tooltip that it measures retrieval relevance and is _not_ a probability the
   answer is correct, and the landing page's preview panel states in the UI that
   it illustrates the format rather than showing a fabricated answer
+
+### Security review (6)
+
+Three defects were found by reviewing the claims against the code rather than
+trusting them, and each was invisible in the logs:
+
+- **Origin suffix match.** `assertSameOrigin` compared `origin.endsWith(host)`, so
+  `https://notexample-localhost:8080` passed a check meant for
+  `http://localhost:8080`. Now an exact host comparison.
+- **Rate limiter self-defeating.** The client address came from
+  `X-Forwarded-For`, read unconditionally. This runtime has no socket to read the
+  real peer from, so rotating the header minted a fresh bucket per request and
+  disabled the limiter. Forwarded headers are now ignored unless
+  `TRUSTED_PROXY_HEADERS=true`; bucketing rests on the unforgeable session id.
+- **Duplicated file lines.** `files/content` concatenated overlapping chunks, so
+  the overlap was repeated and every later line number shifted — a citation
+  saying line 51 could point at the wrong line. Reassembly now keys on the
+  absolute line number and is tested byte-for-byte against the source.
+
+Integration tests (`src/test/integration/`):
+
+- **Request pipeline (32)** — CSRF, CORS, rate limiting, body caps, validation,
+  the error boundary and response headers, exercised through the real `apiRoute`
+  wrapper every `/api/v1` handler passes through.
+- **Tenant isolation (5)** — against the **live database**: two sessions, one
+  probe repository, and assertions that the second cannot read, list or delete
+  it.
 
 ### Not working yet
 

@@ -7,6 +7,8 @@
  * production requirement (Supabase/Redis-backed or edge rate limiting).
  */
 
+import { getServerEnv } from "../config/env";
+
 interface Window {
   count: number;
   resetAt: number;
@@ -64,12 +66,35 @@ export function consumeRateLimit(key: string, limitPerMinute: number): RateLimit
   };
 }
 
-/** Best-effort client identity for rate limiting and log correlation. */
+/**
+ * Best-effort client identity for logging and rate-limit bucketing.
+ *
+ * `X-Forwarded-For` is deliberately **not** trusted by default. In this runtime
+ * a handler receives a Web `Request`, not a socket, so there is no way to read
+ * the real peer address - which means every forwarded header is whatever the
+ * client chose to send. Trusting it would let one caller mint a fresh rate
+ * limit bucket per request by rotating the header, defeating the limiter
+ * completely.
+ *
+ * `CF-Connecting-IP` is different in kind: Cloudflare overwrites it and strips
+ * any client-supplied copy. It is still only believed when
+ * `TRUSTED_PROXY_HEADERS` is on, i.e. when the deployment really is fronted by
+ * that proxy.
+ *
+ * The limiter does not depend on this: its key also contains a server-issued
+ * session id, which a client cannot forge. The address is a secondary signal.
+ */
 export function clientAddress(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+  try {
+    if (getServerEnv().TRUSTED_PROXY_HEADERS) {
+      const connecting = request.headers.get("cf-connecting-ip");
+      if (connecting) return connecting;
+      const realIp = request.headers.get("x-real-ip");
+      if (realIp) return realIp;
+    }
+  } catch {
+    // Configuration is unreadable on the response path. Fall through rather
+    // than throwing from a function that is only a heuristic.
   }
-  return request.headers.get("cf-connecting-ip") ?? request.headers.get("x-real-ip") ?? "unknown";
+  return "unknown";
 }
