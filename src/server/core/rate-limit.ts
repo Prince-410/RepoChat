@@ -1,10 +1,18 @@
 /**
- * Per-instance fixed-window rate limiter.
+ * Per-request rate limit accounting.
  *
- * Backed by an in-process map: correct for a single Node process and for a
- * long-lived Worker isolate, and a meaningful brake against accidental client
- * loops. It is NOT a distributed limiter - see docs/SECURITY.md for the
- * production requirement (Supabase/Redis-backed or edge rate limiting).
+ * Two backends behind one contract:
+ *
+ *  - **Database.** `fn_rate_limit` increments inside a single statement, so
+ *    concurrent requests cannot interleave between the read and the write.
+ *    This is what makes the budget global across instances.
+ *  - **In-process map.** The fallback when the table is absent or the database
+ *    is unreachable. Correct for one process, but each isolate gets its own
+ *    budget - which is exactly the gap this replaces.
+ *
+ * A failed database call degrades to the local counter rather than failing the
+ * request: a limiter that takes the site down when its own store hiccups is
+ * worse than a temporarily loose limit.
  */
 
 import { getServerEnv } from "../config/env";
@@ -38,9 +46,100 @@ export interface RateLimitResult {
   remaining: number;
   /** Seconds until the window resets. */
   retryAfterSeconds: number;
+  /** Which backend answered. For logging; never sent to the client. */
+  source: "database" | "memory";
 }
 
-export function consumeRateLimit(key: string, limitPerMinute: number): RateLimitResult {
+/**
+ * `undefined` until the first call decides, then cached.
+ *
+ * Tri-state on purpose: `null` means "the database path is not usable, stop
+ * asking", `undefined` means "not tried yet".
+ */
+let backend:
+  ((key: string, limit: number) => Promise<RateLimitResult | undefined>) | null | undefined;
+
+/** Forgets the cached backend decision. Tests use this. */
+export function resetRateLimitBackend(): void {
+  backend = undefined;
+}
+
+async function consumeRateLimitDistributed(
+  key: string,
+  limitPerMinute: number,
+): Promise<RateLimitResult | undefined> {
+  const { getDb } = await import("../db/supabase");
+  const { data, error } = await getDb().rpc("fn_rate_limit", {
+    p_key: key,
+    p_limit: limitPerMinute,
+    p_window_seconds: 60,
+  });
+
+  // An undefined result means "use the local counter", not "allow".
+  if (error || !Array.isArray(data) || data.length === 0) return undefined;
+
+  const row = data[0] as {
+    allowed?: boolean;
+    remaining?: number;
+    retry_after_seconds?: number;
+  };
+  return {
+    allowed: row.allowed === true,
+    limit: limitPerMinute,
+    remaining: typeof row.remaining === "number" ? row.remaining : 0,
+    retryAfterSeconds: typeof row.retry_after_seconds === "number" ? row.retry_after_seconds : 60,
+    source: "database",
+  };
+}
+
+/**
+ * Counts one request against `key`.
+ *
+ * Falls back to the in-process window whenever the database path is
+ * unavailable, so an un-migrated deployment or a brief outage degrades to the
+ * previous behaviour instead of failing every request.
+ */
+export async function consumeRateLimit(
+  key: string,
+  limitPerMinute: number,
+): Promise<RateLimitResult> {
+  if (backend === undefined) {
+    try {
+      // The database backend shares one budget across instances; the in-process
+      // one is free but means N times the limit for N instances. The flag picks
+      // between them - see RATE_LIMIT_DISTRIBUTED in config/env.ts.
+      if (getServerEnv().RATE_LIMIT_DISTRIBUTED) {
+        const { getDb } = await import("../db/supabase");
+        getDb();
+        backend = consumeRateLimitDistributed;
+      } else {
+        backend = null;
+      }
+    } catch {
+      backend = null;
+    }
+  }
+
+  if (backend) {
+    try {
+      const result = await backend(key, limitPerMinute);
+      if (result) return result;
+      // The RPC is missing or failed. Stop asking for the life of this process
+      // rather than paying a database round trip per request to rediscover it.
+      backend = null;
+    } catch {
+      backend = null;
+    }
+  }
+
+  return { ...consumeRateLimitLocal(key, limitPerMinute), source: "memory" };
+}
+
+/** The in-process window: correct for one isolate, and the fallback path. */
+function consumeRateLimitLocal(
+  key: string,
+  limitPerMinute: number,
+): Omit<RateLimitResult, "source"> {
   const now = Date.now();
   sweep(now);
 

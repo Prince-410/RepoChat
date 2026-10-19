@@ -124,10 +124,27 @@ webhook endpoints have their own limits.
 > server-issued session id, which cannot be forged. Pinned by "does not let a
 > rotated X-Forwarded-For mint a new bucket".
 
-_Limitation:_ the counter is **in-process**. It is correct for a single Node
-process and for one long-lived Worker isolate, but it is not a distributed
-limiter — several isolates each get their own budget. **Planned:** move to a
-shared store (see `docs/DEPLOYMENT.md`).
+Counting happens in Postgres (`fn_rate_limit`, migration `0002_rate_limit.sql`)
+so the budget is **shared across instances** rather than per process. The
+increment is a plain `UPDATE ... SET count = count + 1`, which takes a row lock,
+so concurrent callers cannot interleave between the read and the write.
+
+> **Bug found by testing, worth recording.** The window start was originally
+> computed with `extract(epoch from now())::integer`, which **rounds to
+> nearest** rather than truncating. Two callers arriving near a window boundary
+> therefore derived window starts one second apart, wrote to two different
+> "same" windows, and reset each other's count: a 50-call burst against a limit
+> of 3 admitted **12**. `floor()` fixed it. The burst case is now asserted in
+> `rate-limit.test.ts`, because a rate limiter that quietly admits four times
+> its budget looks exactly like one that works.
+
+The window is keyed on the row rather than reset by a scheduled job, and stale
+rows are pruned on write, so nothing needs a cron for the limiter itself.
+
+_Limitation:_ the shared counter costs one database round trip per request. Set
+`RATE_LIMIT_DISTRIBUTED=false` to fall back to the in-process window, which is
+free and correct for a single instance — but N instances then mean N times the
+intended limit.
 
 ## Input handling
 
@@ -245,13 +262,12 @@ model, decides whether a citation is real.
 
 ## Known gaps
 
-These are **not** implemented and must be closed before a multi-tenant launch:
+Distributed rate limiting is **done** - counting moved to Postgres. These are
+the remainder, and they are **not** implemented:
 
-- Distributed rate limiting (in-process counters only)
 - **Client IP is not recorded** unless `TRUSTED_PROXY_HEADERS` is on, so per-IP
   abuse investigation needs that flag or an edge-level limiter
-- CSRF on the webhook endpoint relies on HMAC signature validation only, which is
-  correct, but the shared-secret rotation story is undocumented
+- The GitHub webhook authenticates by HMAC only; the shared-secret rotation
+  story is undocumented
 - `FRONTEND_ORIGIN` has no automated check against the deployed origin
 - Audit logging of authorization decisions is structured but not retained
-- No automated secret scanning in CI; the bundle check above is a manual step

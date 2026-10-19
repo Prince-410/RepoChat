@@ -35,6 +35,23 @@ vi.mock("@/server/core/session", async (importOriginal) => {
   };
 });
 
+/**
+ * Pin the rate limiter to its in-process backend.
+ *
+ * `consumeRateLimit` prefers the database when one is configured, and its
+ * counters live for a whole window - so a run that happened to have `.env`
+ * loaded would inherit another run's counts and fail intermittently. Mocking
+ * the database module to throw forces the local path deterministically, which
+ * is also what these tests are actually about: the keying and the limit
+ * arithmetic, not the RPC round trip.
+ */
+vi.mock("@/server/db/supabase", () => ({
+  getDb: () => {
+    throw new Error("database disabled in the request-pipeline tests");
+  },
+  requireOk: (value: unknown) => value,
+}));
+
 const { apiRoute, assertSameOrigin, readJson, pagination, CSRF_HEADER, MAX_BODY_BYTES } =
   await import("@/server/core/http");
 const { AppError } = await import("@/server/core/errors");

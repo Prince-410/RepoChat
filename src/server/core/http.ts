@@ -49,6 +49,16 @@ export interface ApiRouteOptions {
   rateLimitProfile?: RateLimitProfile | undefined;
   /** Set false for endpoints that must work before a session exists. */
   requiresSession?: boolean;
+  /**
+   * Skip the same-origin assertion.
+   *
+   * Only for endpoints authenticated by something stronger than a cookie - in
+   * practice one route, the GitHub webhook, which carries an HMAC over its raw
+   * body and arrives with no browser headers at all. A cookie-authenticated
+   * endpoint that set this would be CSRF-open, because a cross-site form post
+   * cannot forge the header the normal path requires.
+   */
+  skipCsrf?: boolean;
   /** Log the client IP alongside the session id. */
   logClientAddress?: boolean;
 }
@@ -293,20 +303,23 @@ export function apiRoute<Params>(
     let sessionResult: Awaited<ReturnType<typeof ensureSession>> | undefined;
 
     try {
-      if (!SAFE_METHODS.has(method)) assertSameOrigin(request);
+      if (!SAFE_METHODS.has(method) && options.skipCsrf !== true) assertSameOrigin(request);
 
       sessionResult = options.requiresSession === false ? undefined : await ensureSession(request);
 
-      if (sessionResult) {
-        const limit = resolveRateLimit(options);
-        const key = `${routeKey}:${method}:${clientAddress(request)}:${sessionResult.session.id}`;
-        const verdict = consumeRateLimit(key, limit);
-        if (!verdict.allowed) {
-          throw new AppError("RATE_LIMITED", {
-            retryAfterSeconds: verdict.retryAfterSeconds,
-            logReason: `limit=${limit} path=${routeKey}`,
-          });
-        }
+      // Rate limiting applies whether or not there is a session. Keying only on
+      // the session would leave `requiresSession: false` endpoints - the
+      // webhook, health - with no limit at all, since nothing identifies them.
+      const limit = resolveRateLimit(options);
+      const bucket = `${routeKey}:${method}:${clientAddress(request)}:${
+        sessionResult?.session.id ?? "anonymous"
+      }`;
+      const verdict = await consumeRateLimit(bucket, limit);
+      if (!verdict.allowed) {
+        throw new AppError("RATE_LIMITED", {
+          retryAfterSeconds: verdict.retryAfterSeconds,
+          logReason: `limit=${limit} path=${routeKey}`,
+        });
       }
 
       const response = await handler({

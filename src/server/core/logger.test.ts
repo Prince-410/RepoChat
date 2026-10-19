@@ -17,6 +17,9 @@ afterEach(() => {
   setRuntimeEnv({});
 });
 
+// secret-scan: allow - synthetic redaction fixtures, not credentials
+// The redactor cannot be tested without strings shaped like the things it
+// redacts. These are alphabet sequences, deliberately not real tokens.
 describe("redactString", () => {
   it("removes a GitHub token of any flavour", () => {
     expect(redactString("token is ghp_abcdefghijklmnopqrstuvwxyz0123456789")).toContain(REDACTED);

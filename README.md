@@ -260,13 +260,31 @@ citations, both verified byte-for-byte against the indexed source.
   5000/hour, scoped three ways: a signed-in user's own token always wins, it is
   never used for private or internal repositories, and it is never attached to a
   host that is not GitHub.
+- **Rate limiting is now distributed.** Counting moved into Postgres so the budget
+  is shared across instances; the in-process counter remains the fallback behind
+  RATE_LIMIT_DISTRIBUTED. Writing it surfaced a bug worth naming:
+  extract(epoch from now())::integer **rounds** rather than truncates, so
+  callers near a window boundary derived window starts a second apart and reset
+  each other's count - a 50-call burst against a limit of 3 admitted 12.
+  loor() fixed it, and that burst is now a test.
+- **The webhook re-indexes on push.** POST /api/v1/github/webhook verifies an
+  HMAC over the raw body before parsing, is idempotent per delivery, and only
+  re-indexes the branch a session actually indexes. It is the one endpoint that
+  skips CSRF and the session, and says so in its own file header.
+- **
+  pm run scan:secrets and .github/workflows/verify.yml.** Credential
+  shapes in source, and server imports or secrets in the built browser bundle. A
+  file may opt out with // secret-scan: allow <reason>, which is reported
+  rather than silently skipped.
 
 ### Not working yet
 
-- **The GitHub push webhook is not built.** `GITHUB_WEBHOOK_SECRET` is
-  validated and the signature scheme exists, but there is no endpoint to verify
-  against — re-indexing today happens when a user presses "Sync repo". This was
-  the last item scoped for Phase 7 and is deliberately not claimed as done.
+- **The webhook re-index trigger is unit-tested, not observed live.** The
+  endpoint, signature verification, idempotency and branch scoping all have
+  tests, and the endpoint was verified over HTTP — unsigned and mis-signed
+  deliveries are refused with 403. But `GITHUB_WEBHOOK_SECRET` is unset, so it
+  correctly fails closed and no real push has gone through. Set the secret and
+  add the hook to finish that check.
 - **Multi-tenant scale is untested.** Isolation is enforced and verified against
   the database, but only with two sessions and a single repository. Nothing has
   been run at production volume.

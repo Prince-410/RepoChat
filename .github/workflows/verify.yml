@@ -1,0 +1,52 @@
+name: verify
+
+# Everything that must hold before a change is worth looking at. Nothing here
+# needs a credential: the suites that do (multi-tenant, check:env, e2e) skip or
+# are run deliberately against a real environment.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # The suite that touches Postgres loads .env itself; without credentials
+      # it logs a warning and skips rather than passing vacuously.
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      # Runs after build on purpose: the second half of this check reads the
+      # built browser bundle, which is the artefact that actually ships.
+      - name: Secret scan (source and built bundle)
+        run: npm run scan:secrets
+
+      - name: Upload build output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nitro-output
+          path: .output/server
+          retention-days: 3

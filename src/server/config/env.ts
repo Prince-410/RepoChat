@@ -147,6 +147,20 @@ const schema = z.object({
    * `src/server/core/rate-limit.ts`.
    */
   TRUSTED_PROXY_HEADERS: boolish.default(false),
+
+  /**
+   * Use the Postgres-backed rate limiter instead of the in-process one.
+   *
+   * On by default because it is the only backend whose budget is shared across
+   * instances. The in-process counter is correct for one process and free, but
+   * N instances mean N times the intended limit - a limit that looks configured
+   * and is not.
+   *
+   * The cost is one database round trip per request. Set it to false for a
+   * single-instance deployment where that latency matters and per-process
+   * accounting is genuinely sufficient.
+   */
+  RATE_LIMIT_DISTRIBUTED: boolish.default(true),
   INTERNAL_JOB_TICK_SECRET: z.preprocess(
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().min(16).optional(),

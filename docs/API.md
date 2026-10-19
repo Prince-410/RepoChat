@@ -408,6 +408,41 @@ cannot be used to enumerate valid repository ids. Asserted by
 
 ---
 
+## GitHub webhook
+
+### `POST /api/v1/github/webhook`
+
+The one endpoint that runs **without a session** and **without the same-origin
+assertion**. GitHub sends no cookie, no `Origin`, and cannot set
+`x-repochat-request`. In their place it carries an HMAC over the raw body:
+
+```
+X-Hub-Signature-256: sha256=<hmac of the exact bytes received>
+```
+
+The body is read once as text and verified **before** it is parsed - parsing and
+re-serializing would change the bytes and invalidate the signature.
+
+On a push to a branch a session has indexed, an incremental re-index is
+enqueued for that session. Everything else is acknowledged with a `200` and
+`ok: true`: a non-2xx makes GitHub retry, and "this repository is not indexed
+here" is not a problem with the hook.
+
+Delivery is idempotent. The key is `{github_repo_id}:{branch}:{commit_sha}`,
+unique in `webhook_events`, so a redelivery is recognised while a _new_ commit on
+the same branch is not.
+
+| `X-GitHub-Event` | Behaviour                                               |
+| ---------------- | ------------------------------------------------------- |
+| `ping`           | Returns the payload GitHub shows when the hook is saved |
+| `push`           | Re-indexes the matching branch                          |
+| anything else    | Acknowledged and ignored                                |
+
+Setup: GitHub -> repo settings -> Webhooks -> Add webhook, payload URL
+`https://<your-domain>/api/v1/github/webhook`, content type
+`application/json`, secret equal to `GITHUB_WEBHOOK_SECRET`, events "Just the
+push event".
+
 ## Actions
 
 ### `POST /api/v1/repositories/action`

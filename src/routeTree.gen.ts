@@ -19,6 +19,7 @@ import { Route as ApiV1GithubConnectRouteImport } from './routes/api/v1/github/c
 import { Route as ApiV1GithubDisconnectRouteImport } from './routes/api/v1/github/disconnect'
 import { Route as ApiV1GithubRepositoriesRouteImport } from './routes/api/v1/github/repositories'
 import { Route as ApiV1GithubStatusRouteImport } from './routes/api/v1/github/status'
+import { Route as ApiV1GithubWebhookRouteImport } from './routes/api/v1/github/webhook'
 import { Route as ApiV1HealthLiveRouteImport } from './routes/api/v1/health/live'
 import { Route as ApiV1HealthReadyRouteImport } from './routes/api/v1/health/ready'
 import { Route as ApiV1RepositoriesIndexRouteImport } from './routes/api/v1/repositories/index'
@@ -83,6 +84,11 @@ const ApiV1GithubRepositoriesRoute = ApiV1GithubRepositoriesRouteImport.update({
 const ApiV1GithubStatusRoute = ApiV1GithubStatusRouteImport.update({
   id: '/api/v1/github/status',
   path: '/api/v1/github/status',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1GithubWebhookRoute = ApiV1GithubWebhookRouteImport.update({
+  id: '/api/v1/github/webhook',
+  path: '/api/v1/github/webhook',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1HealthLiveRoute = ApiV1HealthLiveRouteImport.update({
@@ -180,6 +186,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
   '/api/v1/github/repositories': typeof ApiV1GithubRepositoriesRoute
   '/api/v1/github/status': typeof ApiV1GithubStatusRoute
+  '/api/v1/github/webhook': typeof ApiV1GithubWebhookRoute
   '/api/v1/health/live': typeof ApiV1HealthLiveRoute
   '/api/v1/health/ready': typeof ApiV1HealthReadyRoute
   '/api/v1/repositories/action': typeof ApiV1RepositoriesActionRoute
@@ -207,6 +214,7 @@ export interface FileRoutesByTo {
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
   '/api/v1/github/repositories': typeof ApiV1GithubRepositoriesRoute
   '/api/v1/github/status': typeof ApiV1GithubStatusRoute
+  '/api/v1/github/webhook': typeof ApiV1GithubWebhookRoute
   '/api/v1/health/live': typeof ApiV1HealthLiveRoute
   '/api/v1/health/ready': typeof ApiV1HealthReadyRoute
   '/api/v1/repositories/action': typeof ApiV1RepositoriesActionRoute
@@ -235,6 +243,7 @@ export interface FileRoutesById {
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
   '/api/v1/github/repositories': typeof ApiV1GithubRepositoriesRoute
   '/api/v1/github/status': typeof ApiV1GithubStatusRoute
+  '/api/v1/github/webhook': typeof ApiV1GithubWebhookRoute
   '/api/v1/health/live': typeof ApiV1HealthLiveRoute
   '/api/v1/health/ready': typeof ApiV1HealthReadyRoute
   '/api/v1/repositories/action': typeof ApiV1RepositoriesActionRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/api/v1/github/disconnect'
     | '/api/v1/github/repositories'
     | '/api/v1/github/status'
+    | '/api/v1/github/webhook'
     | '/api/v1/health/live'
     | '/api/v1/health/ready'
     | '/api/v1/repositories/action'
@@ -291,6 +301,7 @@ export interface FileRouteTypes {
     | '/api/v1/github/disconnect'
     | '/api/v1/github/repositories'
     | '/api/v1/github/status'
+    | '/api/v1/github/webhook'
     | '/api/v1/health/live'
     | '/api/v1/health/ready'
     | '/api/v1/repositories/action'
@@ -318,6 +329,7 @@ export interface FileRouteTypes {
     | '/api/v1/github/disconnect'
     | '/api/v1/github/repositories'
     | '/api/v1/github/status'
+    | '/api/v1/github/webhook'
     | '/api/v1/health/live'
     | '/api/v1/health/ready'
     | '/api/v1/repositories/action'
@@ -346,6 +358,7 @@ export interface RootRouteChildren {
   ApiV1GithubDisconnectRoute: typeof ApiV1GithubDisconnectRoute
   ApiV1GithubRepositoriesRoute: typeof ApiV1GithubRepositoriesRoute
   ApiV1GithubStatusRoute: typeof ApiV1GithubStatusRoute
+  ApiV1GithubWebhookRoute: typeof ApiV1GithubWebhookRoute
   ApiV1HealthLiveRoute: typeof ApiV1HealthLiveRoute
   ApiV1HealthReadyRoute: typeof ApiV1HealthReadyRoute
   ApiV1RepositoriesActionRoute: typeof ApiV1RepositoriesActionRoute
@@ -433,6 +446,13 @@ declare module '@tanstack/react-router' {
       path: '/api/v1/github/status'
       fullPath: '/api/v1/github/status'
       preLoaderRoute: typeof ApiV1GithubStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/github/webhook': {
+      id: '/api/v1/github/webhook'
+      path: '/api/v1/github/webhook'
+      fullPath: '/api/v1/github/webhook'
+      preLoaderRoute: typeof ApiV1GithubWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/health/live': {
@@ -564,6 +584,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1GithubDisconnectRoute: ApiV1GithubDisconnectRoute,
   ApiV1GithubRepositoriesRoute: ApiV1GithubRepositoriesRoute,
   ApiV1GithubStatusRoute: ApiV1GithubStatusRoute,
+  ApiV1GithubWebhookRoute: ApiV1GithubWebhookRoute,
   ApiV1HealthLiveRoute: ApiV1HealthLiveRoute,
   ApiV1HealthReadyRoute: ApiV1HealthReadyRoute,
   ApiV1RepositoriesActionRoute: ApiV1RepositoriesActionRoute,
