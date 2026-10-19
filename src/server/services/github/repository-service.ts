@@ -14,7 +14,7 @@ import { getDb, requireOk } from "../../db/supabase";
 import { assertRepositoryOwnership } from "../../core/session";
 import { GitHubClient, type GitHubRepository } from "./client";
 import { parseOwnerRepo } from "./identifiers";
-import { getAccessToken, tokenForVisibility } from "./connection-service";
+import { getAccessToken, publicRepoToken, tokenForVisibility } from "./connection-service";
 
 export type RepositoryStatus = "not_indexed" | "queued" | "indexing" | "ready" | "stale" | "failed";
 
@@ -102,18 +102,23 @@ export async function registerRepository(
   let repo: string;
   let upstream: GitHubRepository;
 
+  // A caller's own token always wins; the deployment's shared token is only a
+  // fallback so public repositories register without every anonymous visitor
+  // sharing one 60/hour budget. It grants no extra access - a private
+  // repository still fails to resolve without a real credential.
+  const ownToken = await getAccessToken(sessionId);
+  const publicToken = ownToken ?? publicRepoToken();
+
   if ("githubRepoId" in input) {
     // Re-verify the id against GitHub before trusting it.
-    const token = await getAccessToken(sessionId);
-    upstream = await resolveById(client, token, input.githubRepoId);
+    upstream = await resolveById(client, publicToken, input.githubRepoId);
     owner = upstream.owner.login;
     repo = upstream.name;
   } else {
     const parsed = parseOwnerRepo(`${input.owner}/${input.repo}`);
     owner = parsed.owner;
     repo = parsed.repo;
-    const token = await getAccessToken(sessionId);
-    const response = await client.getRepository(owner, repo, { token });
+    const response = await client.getRepository(owner, repo, { token: publicToken });
     if (!response.data) {
       throw new AppError("GITHUB_REPO_NOT_FOUND", { logReason: "repository not found" });
     }

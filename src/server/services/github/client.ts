@@ -26,6 +26,20 @@ import { assertBranch, assertOwner, assertRepo } from "./identifiers";
 const API_BASE = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 
+/**
+ * Hosts a GitHub credential may be sent to.
+ *
+ * `api.github.com` is the only one used in practice; the GitHub Enterprise
+ * suffix is allowed because `baseUrl` is configurable for self-hosted GitHub.
+ * Anything else is refused rather than trusted.
+ */
+const GITHUB_API_HOST = /^api\.github\.com$/i;
+const GITHUB_ENTERPRISE_API_HOST = /\.ghe\.[A-Za-z0-9.-]+$/i;
+
+export function isGitHubHost(hostname: string): boolean {
+  return GITHUB_API_HOST.test(hostname) || GITHUB_ENTERPRISE_API_HOST.test(hostname);
+}
+
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const BASE_BACKOFF_MS = 250;
@@ -237,12 +251,24 @@ export class GitHubClient {
       "X-GitHub-Api-Version": API_VERSION,
       "User-Agent": "RepoChat",
     };
+    const url = `${this.baseUrl}${path}`;
+
+    // A credential is only ever attached to GitHub itself. `baseUrl` is
+    // configurable for tests and for GitHub Enterprise, so this is checked
+    // rather than assumed: a misconfigured base URL must not become a way to
+    // mail a token - or a caller's OAuth token - to a third party.
+    if (options.token && !isGitHubHost(new URL(url).hostname)) {
+      throw new AppError("INTERNAL_ERROR", {
+        logReason: `refusing to send a GitHub credential to a non-GitHub host`,
+      });
+    }
+
     if (options.token) headers["Authorization"] = `Bearer ${options.token}`;
     if (options.etag) headers["If-None-Match"] = options.etag;
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
 
     const method = options.method ?? "GET";
-    const response = await this.fetcher(`${this.baseUrl}${path}`, {
+    const response = await this.fetcher(url, {
       method,
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),

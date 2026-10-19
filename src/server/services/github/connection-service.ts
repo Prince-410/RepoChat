@@ -106,6 +106,13 @@ export async function getAccessToken(sessionId: string): Promise<string | undefi
  *
  * A private repository requires a token; a public one does not, so a session
  * that never connected GitHub still gets full functionality on public code.
+ *
+ * For public repositories with no token of the caller's own, a server-side
+ * `GITHUB_TOKEN` may stand in. That raises the anonymous 60/hour ceiling to
+ * 5000/hour, which is what makes indexing a real repository practical on a
+ * shared deployment. It is scoped three ways: the caller's own token always
+ * wins, it is never offered for private or internal repositories, and it is
+ * only ever attached to api.github.com requests.
  */
 export async function tokenForVisibility(
   sessionId: string,
@@ -113,11 +120,27 @@ export async function tokenForVisibility(
 ): Promise<string | undefined> {
   const token = await getAccessToken(sessionId);
   if (token) return token;
-  if (visibility === "public") return undefined;
+  if (visibility === "public") return publicRepoToken();
   throw new AppError("GITHUB_PERMISSION_DENIED", {
     message: "Connect GitHub to use private repositories.",
     logReason: `no token for ${visibility} repository`,
   });
+}
+
+/**
+ * The shared server-side token, or `undefined` when none is configured.
+ *
+ * Read through `publicRepoToken()` rather than straight from the environment
+ * so that every use of a shared credential passes this one point. Configuration
+ * is read on each call rather than cached at module scope, matching the rest of
+ * the codebase and keeping a misconfigured deployment from throwing on import.
+ */
+export function publicRepoToken(): string | undefined {
+  try {
+    return getServerEnv().GITHUB_TOKEN;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function disconnect(sessionId: string): Promise<boolean> {

@@ -111,6 +111,7 @@ async function processJob(job: IndexJobRow): Promise<void> {
       repo: repository.name,
       branch: job.branch,
       fullRebuild: job.full_rebuild,
+      visibility: repository.visibility,
     },
     {
       github,

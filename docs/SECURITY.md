@@ -145,11 +145,41 @@ shared store (see `docs/DEPLOYMENT.md`).
 - **No arbitrary URL is ever fetched.** There is no clone-URL input anywhere in
   the API; repository sources are restricted to GitHub repository ids verified
   against the session.
+- A GitHub credential is attached only when the target host is GitHub. `baseUrl`
+  is configurable (tests, GitHub Enterprise), so this is enforced where the
+  header is set rather than assumed — `api.github.com.evil.example` is refused,
+  which a naive suffix check would have allowed
+  (`shared-token.test.ts` → "rejects anything else", "refuses to send a token to
+  a non-GitHub base URL").
 - The correlation id is taken from `x-request-id` only when it matches
   `[A-Za-z0-9._-]{8,128}`; anything else is replaced with a fresh UUID, so a
   caller cannot inject header syntax or a forged lookup key into the logs.
 - `files/content` has its own `MAX_RENDER_BYTES` (400 KB) and answers 413 for
   anything larger, independent of the request body cap.
+
+## The shared GitHub token
+
+`GITHUB_TOKEN` is an optional server-side credential that exists for one
+reason: unauthenticated GitHub allows 60 requests/hour, and indexing costs
+roughly one request per indexable file. Without it, indexing a modest
+repository from a shared IP is not viable.
+
+It is scoped three ways, each enforced by a test in
+`src/server/services/github/shared-token.test.ts`:
+
+| Rule                                                | Why                                                                                                                                     |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| A caller's own OAuth token always wins              | A connected user must never be billed against, or throttled by, the deployment's budget                                                 |
+| Never used for `private` or `internal` repositories | It cannot become a path to reading something private; those still return `GITHUB_PERMISSION_DENIED` without the caller's own credential |
+| Never attached to a non-GitHub host                 | `baseUrl` is configurable, so this is checked at the header, not assumed                                                                |
+
+The trade-off is real and stated rather than hidden: **everyone who uses the
+deployment without connecting GitHub shares one rate-limit budget.** That is
+why the token is optional, and why connecting GitHub remains the better path
+for a user who cares about their own quota.
+
+It is stored as an environment secret like any other — never in the database,
+never in a response, never logged.
 
 ## Errors
 

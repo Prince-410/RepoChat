@@ -18,7 +18,18 @@ import { logger } from "../core/logger";
 
 const DEFAULT_BATCH_SIZE = 32;
 const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_ATTEMPTS = 3;
+
+/**
+ * A provider rate limit is a *per-minute* budget, so a sub-second backoff is
+ * meaningless against one: three attempts at 250 ms and 500 ms all land inside
+ * the same window the limiter is counting. These floors are in seconds because
+ * that is the unit the window is expressed in.
+ */
+const RATE_LIMIT_ATTEMPTS = 5;
+const RATE_LIMIT_BASE_DELAY_MS = 5_000;
+const TRANSIENT_ATTEMPTS = 3;
+const TRANSIENT_BASE_DELAY_MS = 250;
+const MAX_BACKOFF_MS = 60_000;
 
 export interface EmbedderConfig {
   baseUrl: string;
@@ -45,12 +56,40 @@ export function readEmbedderConfig(): EmbedderConfig {
 }
 
 export class EmbeddingProviderError extends AppError {
-  constructor(message: string, options: { logReason: string; retryable?: boolean }) {
+  /** Seconds the provider asked us to wait, from `Retry-After`. */
+  override readonly retryAfterSeconds: number | undefined;
+  /** True for 429 specifically, which needs a different retry policy. */
+  readonly rateLimited: boolean;
+  /**
+   * Whether the *provider's* status says retrying could help.
+   *
+   * Carried explicitly rather than re-derived from this error's own status:
+   * every `EmbeddingProviderError` reports 502 to the caller, so a provider
+   * 400 (malformed request, never going to succeed) would otherwise look
+   * retryable just like a 500.
+   */
+  readonly providerRetryable: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      logReason: string;
+      retryable?: boolean;
+      retryAfterSeconds?: number | undefined;
+      rateLimited?: boolean;
+    },
+  ) {
     super(options.retryable === false ? "PROVIDER_ERROR" : "PROVIDER_ERROR", {
       message,
       logReason: options.logReason,
+      ...(options.retryAfterSeconds !== undefined
+        ? { retryAfterSeconds: options.retryAfterSeconds }
+        : {}),
     });
     this.name = "EmbeddingProviderError";
+    this.retryAfterSeconds = options.retryAfterSeconds;
+    this.rateLimited = options.rateLimited ?? false;
+    this.providerRetryable = options.retryable !== false;
   }
 }
 
@@ -113,17 +152,26 @@ export class Embedder {
 
   private async embedBatch(input: string[], signal?: AbortSignal): Promise<number[][]> {
     let lastError: unknown;
+    let attempts = TRANSIENT_ATTEMPTS;
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    for (let attempt = 1; attempt <= RATE_LIMIT_ATTEMPTS; attempt += 1) {
       try {
         return await this.request(input, signal);
       } catch (error) {
         lastError = error;
-        // A bad request will never succeed on retry.
-        if (error instanceof EmbeddingProviderError && !isRetryable(error)) throw error;
-        if (attempt < MAX_ATTEMPTS) {
-          await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** (attempt - 1)));
+
+        // A malformed request will never succeed on retry. Network and timeout faults
+        // are not `EmbeddingProviderError` and are always worth another attempt.
+        if (error instanceof EmbeddingProviderError && !error.providerRetryable) throw error;
+
+        // A rate limit gets more patience than a transient blip, so the budget
+        // widens once the first 429 is seen rather than being fixed up front.
+        if (error instanceof EmbeddingProviderError && error.rateLimited) {
+          attempts = RATE_LIMIT_ATTEMPTS;
         }
+        if (attempt >= attempts) break;
+
+        await sleep(backoffMs(error, attempt), signal);
       }
     }
 
@@ -153,10 +201,12 @@ export class Embedder {
 
     if (!response.ok) {
       const detail = await safeText(response);
-      const retryable = response.status === 429 || response.status >= 500;
+      const rateLimited = response.status === 429;
       throw new EmbeddingProviderError(`The embedding provider returned ${response.status}.`, {
         logReason: `embeddings HTTP ${response.status}: ${detail.slice(0, 200)}`,
-        retryable,
+        retryable: rateLimited || response.status >= 500,
+        rateLimited,
+        retryAfterSeconds: parseRetryAfter(response.headers.get("retry-after")),
       });
     }
 
@@ -205,8 +255,56 @@ export class Embedder {
   }
 }
 
-function isRetryable(error: AppError): boolean {
-  return error.status === 429 || error.status >= 500;
+/**
+ * How long to wait before attempt N+1.
+ *
+ * A provider that told us when to come back is believed: `Retry-After` is the
+ * provider's own statement about its window, and guessing against it is how a
+ * retry loop turns into a ban. Otherwise the delay doubles from a floor chosen
+ * by failure kind, with jitter so concurrent workers do not resynchronise into
+ * a thundering herd on the same window boundary.
+ */
+function backoffMs(error: unknown, attempt: number): number {
+  if (error instanceof EmbeddingProviderError && error.retryAfterSeconds !== undefined) {
+    return Math.min(error.retryAfterSeconds * 1_000, MAX_BACKOFF_MS);
+  }
+
+  const rateLimited = error instanceof EmbeddingProviderError && error.rateLimited;
+  const base = rateLimited ? RATE_LIMIT_BASE_DELAY_MS : TRANSIENT_BASE_DELAY_MS;
+  const exponential = base * 2 ** (attempt - 1);
+  const capped = Math.min(exponential, MAX_BACKOFF_MS);
+  // Up to +25% jitter.
+  return Math.round(capped * (1 + Math.random() * 0.25));
+}
+
+/** Waits, but stops immediately if the caller cancels. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** `Retry-After` in seconds, or an HTTP date. Unparseable values are ignored. */
+export function parseRetryAfter(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+
+  const when = Date.parse(header);
+  if (Number.isNaN(when)) return undefined;
+  return Math.max(0, Math.ceil((when - Date.now()) / 1000));
 }
 
 async function safeText(response: Response): Promise<string> {

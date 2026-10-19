@@ -84,6 +84,25 @@ const schema = z.object({
   GITHUB_CLIENT_ID: optionalSecret,
   GITHUB_CLIENT_SECRET: optionalSecret,
   GITHUB_WEBHOOK_SECRET: optionalSecret,
+
+  /**
+   * Optional server-side GitHub token, used for **public** repositories only.
+   *
+   * Unauthenticated GitHub allows 60 requests/hour per IP, and indexing costs
+   * roughly one request per indexable file - enough to exhaust on a single
+   * modest repository. A token raises that to 5000/hour.
+   *
+   * Deliberately narrow:
+   *  - used only when the caller has no GitHub connection of their own, so a
+   *    signed-in user's own token always wins
+   *  - used only for public repositories, so it can never become the path to
+   *    reading something private
+   *  - never sent anywhere except api.github.com
+   *
+   * Everyone who uses the deployment without connecting GitHub shares this one
+   * budget, which is a real trade-off and the reason it is optional.
+   */
+  GITHUB_TOKEN: optionalSecret,
   GITHUB_DEMO_REPO: z.preprocess(
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z

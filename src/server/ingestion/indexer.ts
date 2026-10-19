@@ -26,7 +26,7 @@ import { sha256Hex } from "../core/crypto";
 import { logger } from "../core/logger";
 import { getDb } from "../db/supabase";
 import { GitHubClient, type GitHubTreeEntry } from "../services/github/client";
-import { getAccessToken } from "../services/github/connection-service";
+import { getAccessToken, publicRepoToken } from "../services/github/connection-service";
 import { assertBranch } from "../services/github/identifiers";
 import {
   BINARY_SNIFF_BYTES,
@@ -47,6 +47,12 @@ export interface IndexTarget {
   branch: string;
   /** When true, every file is re-fetched even if its hash is unchanged. */
   fullRebuild: boolean;
+  /**
+   * Decides whether a shared server-side GitHub token may stand in for the
+   * caller's own. Carried here rather than looked up, so "public only" is
+   * decided once from stored state instead of per request.
+   */
+  visibility: "public" | "private" | "internal";
 }
 
 export interface IndexProgress {
@@ -117,8 +123,11 @@ export async function indexRepository(
     await deps.onProgress?.({ ...progress });
   };
 
-  // A private repository cannot be read without the caller's credential.
-  const token = await getAccessToken(target.sessionId);
+  // A private repository cannot be read without the caller's own credential.
+  // A public one may fall back to the deployment's shared token, which is what
+  // makes indexing work at all on a 60/hour anonymous budget.
+  const own = await getAccessToken(target.sessionId);
+  const token = own ?? (target.visibility === "public" ? publicRepoToken() : undefined);
 
   await report("resolving commit");
   const commitSha = await github.getBranchCommitSha(target.owner, target.repo, branch, { token });

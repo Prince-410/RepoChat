@@ -221,6 +221,22 @@ Integration tests (`src/test/integration/`):
   probe repository, and assertions that the second cannot read, list or delete
   it.
 
+### Provider resilience and a shared GitHub token
+
+- **429 is now treated as a rate limit, not a blip.** The embedding client
+  backed off 250 ms then 500 ms — three attempts inside the same window the
+  provider is counting, so a free-tier run failed for reasons unrelated to the
+  code. It now honours `Retry-After`, backs off from a 5-second floor with
+  jitter across five attempts for a 429, keeps the short policy for transient
+  5xx, and never retries a malformed request. Retryability is carried on the
+  error rather than re-derived from its outward status, which previously made a
+  provider 400 look retryable because every such error reports 502.
+- **`GITHUB_TOKEN` (optional).** Unauthenticated GitHub allows 60 requests/hour
+  and indexing costs about one per file. A server-side token raises that to
+  5000/hour, scoped three ways: a signed-in user's own token always wins, it is
+  never used for private or internal repositories, and it is never attached to a
+  host that is not GitHub.
+
 ### Not working yet
 
 - **End-to-end indexing and answering has not yet been observed against a live
