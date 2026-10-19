@@ -190,6 +190,29 @@ const ghHeaders = {
   ...(githubToken ? { Authorization: `Bearer ${githubToken}` } : {}),
 };
 
+/**
+ * What is actually left in the core budget right now.
+ *
+ * Read from GitHub rather than assumed from the nominal limit: a token can be
+ * present but nearly spent, and an exhausted anonymous budget makes the demo
+ * check fail for a reason that has nothing to do with configuration.
+ */
+let rateLimitRemaining;
+{
+  try {
+    const res = await fetch("https://api.github.com/rate_limit", { headers: ghHeaders });
+    if (res.ok) {
+      const body = await res.json();
+      if (typeof body?.resources?.core?.remaining === "number") {
+        rateLimitRemaining = body.resources.core.remaining;
+      }
+    }
+  } catch {
+    // Network trouble here must not fail the whole run; the budget check below
+    // falls back to the nominal limit.
+  }
+}
+
 // ---------------------------------------------------------------------------
 section('Demo repository (the "Try a demo repo" button)');
 
@@ -236,16 +259,29 @@ if (!demo || !/^[^/\s]+\/[^/\s]+$/.test(demo)) {
         }).length;
         const requests = indexable + 2;
 
-        if (requests > 55) {
+        // The budget depends on how these checks authenticate, so it is read
+        // rather than assumed. Reporting "60/hour" while authenticated against a
+        // 5000/hour token is worse than reporting nothing: it reads as a
+        // warning about a limit that is not in force.
+        const authenticated = Boolean(githubToken);
+        const hourlyLimit = authenticated ? 5000 : 60;
+        const effective =
+          rateLimitRemaining !== undefined
+            ? Math.min(hourlyLimit, rateLimitRemaining)
+            : hourlyLimit;
+
+        if (requests > effective) {
           bad(
-            `${demo} needs ~${requests} GitHub requests to index but the unauthenticated limit ` +
-              "is 60/hour, so indexing it without a GitHub connection will fail partway. " +
-              "Pick a smaller repository.",
+            `${demo} needs ~${requests} GitHub requests to index but only ~${effective} ` +
+              `${rateLimitRemaining !== undefined ? "remain" : "are available"} this hour, so ` +
+              "indexing it will fail partway. Pick a smaller repository, connect GitHub, " +
+              "or set GITHUB_TOKEN.",
           );
         } else {
           ok(`${demo} (public, branch ${repo.default_branch})`);
           console.log(
-            `        indexing budget: ~${requests} of 60 unauthenticated requests/hour` +
+            `        indexing budget: ~${requests} of ${effective} requests/hour ` +
+              `(${authenticated ? "authenticated via GITHUB_TOKEN" : "unauthenticated"})` +
               (tree.truncated ? "   [WARNING: GitHub truncated this tree]" : ""),
           );
         }

@@ -236,5 +236,20 @@ The Lovable design is kept deliberately. What changed is the data behind it.
   there is nothing truthful to show; the previous version rendered a fabricated
   answer for a repository that does not exist.
 
+Overlapping chunks are merged rather than sent twice. **The merged text is
+rebuilt from the union range**, not taken from the winning chunk: widening the
+range while keeping one chunk's text produces a block that claims one range and
+contains another, and the citation verifier copies both fields straight through.
+That produced citations naming lines 1-266 with a snippet from 217-266 - a user
+clicking through would have landed 216 lines from the code the answer described.
+The invariant, asserted in `context.test.ts`, is that a block's text is exactly
+the lines it declares.
+
+Model output is parsed by trying strategies in order - whole string, widest
+fenced block, prose slice - and **each must actually parse**. Parsing has to come
+first because the system prompt asks the model to show code snippets, so triple
+backticks legitimately appear inside JSON string values; a fence-stripping regex
+applied first matches those and discards a correct answer.
+
 Repository text is never injected as HTML. Code is rendered as text, and inline
 `backtick` spans become `<code>` elements via string splitting, not `innerHTML`.

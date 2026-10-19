@@ -44,8 +44,53 @@ describe("extractJson", () => {
     expect(extractJson('Here is the answer:\n{"a":1}\nHope that helps!')).toBe('{"a":1}');
   });
 
+  /**
+   * The bug this pins.
+   *
+   * The system prompt asks the model to show code snippets, so a perfectly
+   * good answer routinely contains triple backticks *inside a JSON string
+   * value*. Fence-stripping before parsing matched those, returned the
+   * fragment between them - which has no braces - and threw away a correct
+   * answer. Observed live against gemini-3.1-flash-lite.
+   */
+  it("survives a code fence inside a JSON string value", () => {
+    const response = JSON.stringify({
+      answer:
+        "The `sign` method appends a signature:\n\n" +
+        "```python\ndef sign(key, value):\n    return hmac(key, value)\n```\n\n" +
+        "It is called by the serializer.",
+      citations: [{ source_id: "S1", description: "the signer" }],
+    });
+
+    expect(extractJson(response)).toBe(response);
+    expect(JSON.parse(extractJson(response)).answer).toContain("hmac");
+  });
+
+  it("survives several fences inside one answer", () => {
+    const response = JSON.stringify({
+      answer: "```js\na()\n```\nthen\n```py\nb()\n```",
+    });
+    expect(extractJson(response)).toBe(response);
+  });
+
+  it("still prefers a real fenced object over an inner fence", () => {
+    // The outermost block is the answer; the inner one is a quoted snippet.
+    const response = '```json\n{"answer":"see below","citations":[]}\n```';
+    expect(JSON.parse(extractJson(response)).answer).toBe("see below");
+  });
+
+  it("prefers the fenced object when both it and a prose object are present", () => {
+    const response = '{"answer":"prose version"}\n```json\n{"answer":"fenced version"}\n```';
+    // The whole string is not valid JSON, so the fenced block is tried next.
+    expect(JSON.parse(extractJson(response)).answer).toBe("fenced version");
+  });
+
   it("throws when there is no object", () => {
     expect(() => extractJson("no json here")).toThrow(AppError);
+  });
+
+  it("throws on a response that is only a fence", () => {
+    expect(() => extractJson("```\njust some text\n```")).toThrow(AppError);
   });
 });
 

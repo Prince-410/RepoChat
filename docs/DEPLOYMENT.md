@@ -114,6 +114,20 @@ width in `code_chunks`:
 > `fn_match_chunks`. Changing only the column makes similarity search fail at
 > query time. Existing repositories must then be reindexed.
 
+Two providers may share one key, and often should: `EMBEDDING_API_KEY` and
+`LLM_API_KEY` are separate variables so an OpenAI key and, say, a Groq key can
+coexist, but nothing requires them to differ.
+
+### Provider rate limits
+
+A free-tier embedding quota is a **per-minute** budget, and the client is built
+for it: a `429` is honoured using `Retry-After` when present, and otherwise
+retried five times from a five-second floor with jitter. A transient `5xx` keeps
+the short retry policy, and a malformed request is never retried at all.
+
+If a bulk index still fails on `429`, the budget is genuinely exhausted for the
+minute — either wait, lower `EMBEDDING_BATCH_SIZE`, or use a paid key.
+
 ## 6. Run
 
 ```sh
@@ -121,6 +135,7 @@ npm install
 npm run dev        # http://localhost:8080
 npm run build && npm run preview
 npm test
+npm run check:env # every credential, verified against its provider
 ```
 
 ## 7. Production
@@ -181,6 +196,114 @@ can be rebuilt from GitHub at any time; `chats`, `messages`, `repositories` and
 
 `fn_prune_idle_sessions()` deletes anonymous sessions (and everything cascaded
 from them) after a configurable idle period. Call it on a schedule.
+
+---
+
+## Production verification
+
+Run in this order after every deploy. Each step names what a wrong
+configuration looks like, because "it returned 200" is not the same as "it
+worked".
+
+### 1. Configuration
+
+```sh
+node scripts/check-env.mjs
+```
+
+Exits non-zero on a problem and prints the **variable name** for anything
+missing, never a value. It verifies the database is reachable and migrated, that
+the embedding provider returns vectors at the configured width, that the LLM
+completes, that the session and encryption keys are valid, and that the demo
+repository is public and fits the GitHub request budget.
+
+### 2. Health
+
+```sh
+curl -s https://<your-domain>/api/v1/health/live
+curl -s https://<your-domain>/api/v1/health/ready | jq
+```
+
+`ready` must be `200`. A `503` names every missing variable in `issues[]` and is
+also the signal to drain the instance from the load balancer.
+
+### 3. CORS and origins
+
+`FRONTEND_ORIGIN` must be the deployed origin, exactly — scheme, host, and port
+if any. A trailing slash or a missing scheme silently matches nothing.
+
+```sh
+# Must include: access-control-allow-origin, access-control-allow-credentials, vary
+curl -si https://<your-domain>/api/v1/repositories -H "origin: https://app.example.com" | grep -i access-control
+
+# Must include NO access-control-allow-origin
+curl -si https://<your-domain>/api/v1/repositories -H "origin: https://evil.example" | grep -i access-control
+```
+
+A missing allow-origin on the **preflight** is the failure that matters: the
+browser then blocks the CSRF header, so every write silently fails while reads
+keep working and nothing looks broken.
+
+```sh
+curl -si -X OPTIONS https://<your-domain>/api/v1/repositories \
+  -H "origin: https://app.example.com" -H "access-control-request-method: POST"
+```
+
+### 4. OAuth callback URL
+
+Must match, character for character:
+
+```
+https://<your-domain>/api/v1/github/callback
+```
+
+The `redirect_uri` is derived from the request origin, so a proxy that rewrites
+`Host` or `X-Forwarded-Proto` produces a different value than the one you
+registered. Check it directly:
+
+```sh
+curl -si https://<your-domain>/api/v1/github/connect | grep -i location
+```
+
+`Location` must be `https://github.com/login/oauth/authorize?...` with a
+`redirect_uri` matching the registered value. If GitHub reports
+`redirect_uri_mismatch`, this is the cause.
+
+### 5. Worker availability
+
+Indexing is queued, so a missing worker looks like a job that never starts.
+
+```sh
+curl -s https://<your-domain>/api/v1/health/ready | jq '.issues'   # must be []
+```
+
+- `INDEX_WORKER_ENABLED=true` (Node, long-lived) — the runner starts in-process.
+  Confirm with the log line `index_worker.started`.
+- `INDEX_WORKER_ENABLED=false` (Workers, serverless) — something must be calling
+  the tick. Confirm by checking your scheduler's last successful run; a tick
+  returning `401` means `INTERNAL_JOB_TICK_SECRET` does not match.
+
+### 6. End to end
+
+```sh
+# locally
+npm run dev && node scripts/e2e.mjs
+
+# against a deployed origin
+E2E_BASE_URL=https://<your-domain> node scripts/e2e.mjs
+```
+
+Registers the demo repository, indexes it for real, asks a question, and verifies
+**every citation against the indexed source**. This is the only check that
+proves the product works rather than that the endpoints respond. It deletes the
+repository when it finishes.
+
+### 7. Backups
+
+Before relying on stored chats, confirm point-in-time recovery is enabled on the
+Supabase project and that a restore has been attempted once. `code_chunks` and
+embeddings are derived and rebuildable from GitHub; `chats`, `messages`,
+`repositories` and `github_connections` are not.
 
 ---
 

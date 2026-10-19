@@ -82,21 +82,72 @@ export function parseModelAnswer(raw: string): ModelAnswer {
 /**
  * Tolerates the usual model preambles: ```json fences, and prose before or
  * after the object.
+ *
+ * Strategies are tried in order and **each one must actually parse**. That is
+ * the whole point: the system prompt asks the model to show code snippets, so a
+ * complete, valid response routinely contains triple backticks *inside a JSON
+ * string value*. A fence-stripping regex that runs first matches those and
+ * returns the fragment between them - which has no braces - and the answer is
+ * discarded even though it was perfect. Parsing the whole string first
+ * sidesteps that entirely, and the fence rule stays available for the
+ * ```json-wrapped responses that actually occur.
  */
 export function extractJson(raw: string): string {
   const trimmed = raw.trim();
 
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  const strategies: Array<(text: string) => string | undefined> = [
+    // 1. The response is already exactly the object.
+    (text) => text,
+    // 2. A fenced block, taking the longest run so nested fences cannot win.
+    (text) => longestFence(text),
+    // 3. Prose around the object - slice from the first brace to the last.
+    (text) => {
+      const start = text.indexOf("{");
+      const end = text.lastIndexOf("}");
+      return start === -1 || end <= start ? undefined : text.slice(start, end + 1);
+    },
+  ];
 
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) {
-    throw new AppError("PROVIDER_ERROR", {
-      logReason: "model response contained no JSON object",
-    });
+  for (const strategy of strategies) {
+    const candidate = strategy(trimmed);
+    if (candidate === undefined || candidate === "") continue;
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch {
+      // This strategy did not produce the object; try the next one.
+    }
   }
-  return candidate.slice(start, end + 1);
+
+  // The preview is model output, not a secret, and it goes to the log rather
+  // than the response. Without it "no JSON object" is undiagnosable: a refusal,
+  // an empty completion and prose that ignored the schema all look identical
+  // from outside.
+  throw new AppError("PROVIDER_ERROR", {
+    logReason:
+      `model response contained no JSON object ` +
+      `(length=${trimmed.length}, ` +
+      `head=${JSON.stringify(trimmed.slice(0, 120))}, ` +
+      `tail=${JSON.stringify(trimmed.slice(-120))})`,
+  });
+}
+
+/**
+ * The contents of the widest ```-fenced block.
+ *
+ * Widest rather than first, because a response can legitimately contain
+ * several fences and the outermost is the one holding the answer.
+ */
+function longestFence(text: string): string | undefined {
+  const pattern = /```(?:[A-Za-z0-9_-]+)?\r?\n?([\s\S]*?)```/g;
+  let widest: string | undefined;
+  for (const match of text.matchAll(pattern)) {
+    const body = match[1]?.trim();
+    if (body !== undefined && (widest === undefined || body.length > widest.length)) {
+      widest = body;
+    }
+  }
+  return widest;
 }
 
 /**

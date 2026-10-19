@@ -229,6 +229,20 @@ model, decides whether a citation is real.
   (`start_line`) previously produced a one-line file with no error raised, so an
   unreadable start line now throws.
 
+- **Fixed in Phase 7.** Merging overlapping chunks widened a block's declared
+  range to the union while keeping only the winning chunk's text, so a citation
+  could name lines 1-266 while its snippet came from 217-266 — a user clicking
+  through would have landed 216 lines from the code the answer described. This
+  is the exact failure the citation verifier exists to prevent, sitting in the
+  merge that the verifier trusts. Merging now rebuilds the union text, and
+  `context.test.ts` asserts a block's text is exactly the lines it declares.
+
+- **Fixed in Phase 7.** `extractJson` stripped ``` fences _before_ parsing. The
+  system prompt asks the model to show code snippets, so triple backticks
+  legitimately appear inside JSON string values; the regex matched those and
+  parsed the fragment between them, discarding correct answers as
+  `PROVIDER_ERROR`. Strategies are now tried in order and each must parse.
+
 ## Known gaps
 
 These are **not** implemented and must be closed before a multi-tenant launch:

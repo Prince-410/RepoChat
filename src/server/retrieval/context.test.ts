@@ -25,6 +25,84 @@ function chunk(id: string, overrides: Partial<RetrievedChunk> = {}): RetrievedCh
 const BUDGET: ContextBudget = { maxCharacters: 1000 };
 
 describe("assembleContext", () => {
+  /**
+   * The bug this pins, found by a live run.
+   *
+   * Merging overlapping chunks widened the declared range to the union but
+   * kept only the winning chunk's text. `verifyAnswer` copies `startLine` and
+   * `text` straight into a citation, so the API returned `start_line: 1,
+   * end_line: 266` with a snippet actually taken from lines 217-266 - sending
+   * the user to the wrong lines of their own repository.
+   *
+   * The invariant: a block's text must be exactly the lines it declares.
+   */
+  it("rebuilds merged text so it matches the widened range", () => {
+    const file = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+    const lines = file.split("\n");
+    const result = assembleContext(
+      fuse(
+        [
+          chunk("a", { startLine: 1, endLine: 15, text: lines.slice(0, 15).join("\n") }),
+          chunk("b", { startLine: 11, endLine: 30, text: lines.slice(10, 30).join("\n") }),
+        ],
+        [],
+      ),
+      { maxCharacters: 10_000 },
+    );
+
+    expect(result.blocks).toHaveLength(1);
+    const block = result.blocks[0]!;
+    expect(block.startLine).toBe(1);
+    expect(block.endLine).toBe(30);
+    expect(block.text.split("\n")).toEqual(lines.slice(block.startLine - 1, block.endLine));
+  });
+
+  it("keeps the invariant when three chunks chain together", () => {
+    const lines = Array.from({ length: 45 }, (_, i) => `L${i + 1}`);
+    const result = assembleContext(
+      fuse(
+        [
+          chunk("a", { startLine: 1, endLine: 20, text: lines.slice(0, 20).join("\n") }),
+          chunk("b", { startLine: 16, endLine: 35, text: lines.slice(15, 35).join("\n") }),
+          chunk("c", { startLine: 31, endLine: 45, text: lines.slice(30, 45).join("\n") }),
+        ],
+        [],
+      ),
+      { maxCharacters: 10_000 },
+    );
+
+    expect(result.blocks).toHaveLength(1);
+    const block = result.blocks[0]!;
+    expect(block.startLine).toBe(1);
+    expect(block.endLine).toBe(45);
+    expect(block.text.split("\n")).toEqual(lines);
+  });
+
+  it("does not duplicate the overlap lines", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `L${i + 1}`);
+    const result = assembleContext(
+      fuse(
+        [
+          chunk("a", { startLine: 1, endLine: 12, text: lines.slice(0, 12).join("\n") }),
+          chunk("b", { startLine: 8, endLine: 20, text: lines.slice(7, 20).join("\n") }),
+        ],
+        [],
+      ),
+      { maxCharacters: 10_000 },
+    );
+    expect(result.blocks[0]!.text.split("\n")).toEqual(lines);
+    expect(result.dedupedCount).toBe(1);
+  });
+
+  it("leaves a single chunk untouched", () => {
+    const result = assembleContext(
+      fuse([chunk("a", { startLine: 5, endLine: 9, text: "a\nb\nc\nd\ne" })], []),
+      { maxCharacters: 10_000 },
+    );
+    expect(result.blocks[0]!.text).toBe("a\nb\nc\nd\ne");
+    expect(result.blocks[0]!.startLine).toBe(5);
+  });
+
   it("numbers blocks from one, contiguously", () => {
     const result = assembleContext(
       fuse([chunk("a"), chunk("b", { path: "src/b.ts" })], []),

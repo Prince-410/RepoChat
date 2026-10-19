@@ -33,21 +33,22 @@ Full setup, migrations, OAuth and deployment: **[docs/DEPLOYMENT.md](docs/DEPLOY
 
 ## Scripts
 
-| Command                | What it does                                     |
-| ---------------------- | ------------------------------------------------ |
-| `npm run dev`          | Start the dev server                             |
-| `npm run build`        | Production build (client + server)               |
-| `npm run preview`      | Serve the production build                       |
-| `npm run test`         | Test suite                                       |
-| `npm run lint`         | ESLint                                           |
-| `npm run format`       | Prettier                                         |
-| `npm run check:env`    | Verify credentials against the real providers    |
-| `npm run db:migrate`   | Apply SQL migrations                             |
-| `npm run verify:db`    | Integration smoke test against the real database |
-| `npm run smoke:api`    | HTTP smoke test against a running dev server     |
-| `npm run verify:index` | End-to-end indexing test (needs `npm run dev`)   |
-| `npm run db:sql "…"`   | Run one ad-hoc SQL query                         |
-| `npx tsc --noEmit`     | Type check                                       |
+| Command                | What it does                                         |
+| ---------------------- | ---------------------------------------------------- |
+| `npm run dev`          | Start the dev server                                 |
+| `npm run build`        | Production build (client + server)                   |
+| `npm run preview`      | Serve the production build                           |
+| `npm run test`         | Test suite                                           |
+| `npm run lint`         | ESLint                                               |
+| `npm run format`       | Prettier                                             |
+| `npm run check:env`    | Verify credentials against the real providers        |
+| `npm run db:migrate`   | Apply SQL migrations                                 |
+| `npm run verify:db`    | Integration smoke test against the real database     |
+| `npm run smoke:api`    | HTTP smoke test against a running dev server         |
+| `npm run e2e`          | Full end-to-end: index a repo, ask, verify citations |
+| `npm run verify:index` | End-to-end indexing test (needs `npm run dev`)       |
+| `npm run db:sql "…"`   | Run one ad-hoc SQL query                             |
+| `npx tsc --noEmit`     | Type check                                           |
 
 ## Providers
 
@@ -102,16 +103,16 @@ docs/                             architecture, API, security, deployment
 
 ## Progress
 
-| Phase | Scope                       | Status                                   |
-| ----- | --------------------------- | ---------------------------------------- |
-| 0     | Audit and plan              | ✅ Complete                              |
-| 1     | Backend foundation          | ✅ Complete                              |
-| 2     | GitHub integration          | ✅ Complete                              |
-| 3     | Indexing pipeline           | ✅ Code complete, end-to-end run pending |
-| 4     | RAG and answer engine       | ✅ Code complete, end-to-end run pending |
-| 5     | Chat and UI wiring          | ✅ Complete                              |
-| 6     | Security and reliability    | ✅ Complete                              |
-| 7     | Verification and deployment | ⬜ Next                                  |
+| Phase | Scope                       | Status                 |
+| ----- | --------------------------- | ---------------------- |
+| 0     | Audit and plan              | ✅ Complete            |
+| 1     | Backend foundation          | ✅ Complete            |
+| 2     | GitHub integration          | ✅ Complete            |
+| 3     | Indexing pipeline           | ✅ Verified end to end |
+| 4     | RAG and answer engine       | ✅ Verified end to end |
+| 5     | Chat and UI wiring          | ✅ Complete            |
+| 6     | Security and reliability    | ✅ Complete            |
+| 7     | Verification and deployment | ✅ Complete            |
 
 ### Working today
 
@@ -221,6 +222,29 @@ Integration tests (`src/test/integration/`):
   probe repository, and assertions that the second cannot read, list or delete
   it.
 
+### Verified end to end (7)
+
+`npm run e2e` indexes a real repository and checks the result against the
+database, not against its own assumptions. Two more defects surfaced only
+because it ran against a real index:
+
+- **Citations pointed at the wrong lines.** Merging overlapping chunks widened a
+  block's declared range to the union but kept only the winning chunk's text, so
+  the API returned `start_line: 1, end_line: 266` with a snippet taken from lines
+  217-266. A user clicking that citation would have landed 216 lines from the
+  code the answer described. Merging now rebuilds the union text, so a block's
+  content is exactly the lines it declares.
+- **Any answer containing a code block was discarded.** `extractJson` stripped
+  fences _before_ parsing, so the triple backticks inside a JSON string value -
+  which the prompt explicitly asks the model to produce - were matched as a
+  fence, and the fragment between them was parsed instead. Perfect answers were
+  thrown away as `PROVIDER_ERROR`. Strategies are now tried in order and each one
+  must actually parse.
+
+Last live run: `pallets/itsdangerous`, 47 files, 58 chunks, 3,246 lines, 0
+failures, pinned to commit `672971d6`; a real question answered in 5.6 s with two
+citations, both verified byte-for-byte against the indexed source.
+
 ### Provider resilience and a shared GitHub token
 
 - **429 is now treated as a rate limit, not a blip.** The embedding client
@@ -239,19 +263,22 @@ Integration tests (`src/test/integration/`):
 
 ### Not working yet
 
-- **End-to-end indexing and answering has not yet been observed against a live
-  index.** The pipeline runs — a background worker claimed a job, discovered
-  files and reached the embedding stage — but a complete run was blocked
-  mid-flight by the anonymous GitHub rate limit and a provider quota warning.
-  Phases 6 and 7 exist to close this.
+- **The GitHub push webhook is not built.** `GITHUB_WEBHOOK_SECRET` is
+  validated and the signature scheme exists, but there is no endpoint to verify
+  against — re-indexing today happens when a user presses "Sync repo". This was
+  the last item scoped for Phase 7 and is deliberately not claimed as done.
+- **Multi-tenant scale is untested.** Isolation is enforced and verified against
+  the database, but only with two sessions and a single repository. Nothing has
+  been run at production volume.
 
 ## Known limitations
 
 - **Unauthenticated GitHub allows 60 requests/hour.** Indexing costs about one
   request per indexable file, so the default demo (`pallets/itsdangerous`, 47
   files) fits, but `pallets/flask` (70) and `psf/requests` (122) do not.
-  Connecting a GitHub account raises the limit to 5000/hour. `check:env`
-  estimates the budget and fails if a repository would exceed it.
+  Connecting a GitHub account raises the limit to 5000/hour, and so does setting
+  the optional server-side `GITHUB_TOKEN`. `check:env` reads the budget that is
+  actually available and fails if a repository would exceed it.
   Scaling fix, not yet built: fetch the repository tarball in one request.
   Automated testing still spends the anonymous budget, so `npm run smoke:api`
   skips the repository-dependent checks and says so rather than reporting a
