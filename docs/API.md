@@ -187,7 +187,11 @@ immediately, and a background worker does the work.
 { "branch": "main", "full_rebuild": false }
 ```
 
-Both fields are optional; an empty body is a valid incremental sync.
+Both fields are optional; an empty body is a valid incremental sync. A body that
+is present must still be valid JSON matching the schema: malformed JSON is
+**400**, an oversized payload is **413**, and a wrong type (for example
+`"full_rebuild": "yes"`) is **422**. None of those silently becomes a default
+sync.
 
 | `full_rebuild`    | Behaviour                                                             |
 | ----------------- | --------------------------------------------------------------------- |
@@ -295,7 +299,13 @@ out. Nothing is persisted.
 ```jsonc
 // request
 { "repository_id": "…", "question": "How is the token signed?", "path": "src/signer.py" }
+```
 
+`branch` is optional. Only one branch is indexed per repository, so a request
+naming a different branch returns **409 `CONFLICT`** rather than answering from
+the indexed branch and attaching citations with the wrong provenance.
+
+```jsonc
 // response
 {
   "answer": {
@@ -308,20 +318,20 @@ out. Nothing is persisted.
         "commit_sha": "a1b2c3…",
         "language": "python",
         "description": "Signer.sign produces the signature",
-        "snippet": "def sign(self, payload): …"
-      }
+        "snippet": "def sign(self, payload): …",
+      },
     ],
     "related_files": ["src/serializer.py"],
     "follow_up_questions": ["How is the key derived?"],
     "insufficient_evidence": false,
-    "rejected_citations": 0
+    "rejected_citations": 0,
   },
   "evidence": { "value": 0.812, "label": "strong" },
   "commit_sha": "a1b2c3…",
   "branch": "main",
   "model": "gemini-3.1-flash-lite",
   "provider": "generativelanguage.googleapis.com",
-  "latency_ms": 1840
+  "latency_ms": 1840,
 }
 ```
 
@@ -406,9 +416,11 @@ hold their content has been withdrawn. Cascades to chunks and embeddings.
 ```
 
 GitHub is consulted before anything is stored, so a repository the caller cannot
-read is never registered. Idempotent on `(session_id, github_repo_id)`. An
-identifier that fails validation returns **400**, not 500 — a bad identifier is
-the caller's mistake, and a 500 would wrongly suggest the endpoint is broken.
+read is never registered. Idempotent on `(session_id, github_repo_id)`.
+Re-registering refreshes the upstream metadata (description, visibility, default
+branch) but does **not** reset a branch the user already selected. An identifier
+that fails validation returns **400**, not 500 — a bad identifier is the caller's
+mistake, and a 500 would wrongly suggest the endpoint is broken.
 
 ### `POST /api/v1/repositories/demo`
 
@@ -444,7 +456,9 @@ X-Hub-Signature-256: sha256=<hmac of the exact bytes received>
 ```
 
 The body is read once as text and verified **before** it is parsed - parsing and
-re-serializing would change the bytes and invalidate the signature.
+re-serializing would change the bytes and invalidate the signature. This applies
+to **every** event type, including `ping`: an unsigned or wrongly signed delivery
+is a **403** before `X-GitHub-Event` is inspected.
 
 On a push to a branch a session has indexed, an incremental re-index is
 enqueued for that session. Everything else is acknowledged with a `200` and
@@ -455,11 +469,11 @@ Delivery is idempotent. The key is `{github_repo_id}:{branch}:{commit_sha}`,
 unique in `webhook_events`, so a redelivery is recognised while a _new_ commit on
 the same branch is not.
 
-| `X-GitHub-Event` | Behaviour                                               |
-| ---------------- | ------------------------------------------------------- |
-| `ping`           | Returns the payload GitHub shows when the hook is saved |
-| `push`           | Re-indexes the matching branch                          |
-| anything else    | Acknowledged and ignored                                |
+| `X-GitHub-Event` | Behaviour                                                          |
+| ---------------- | ------------------------------------------------------------------ |
+| `ping`           | Signed ping is acknowledged; an unsigned ping is rejected with 403 |
+| `push`           | Re-indexes the matching branch                                     |
+| anything else    | Signed event acknowledged and ignored; unsigned is 403             |
 
 Setup: GitHub -> repo settings -> Webhooks -> Add webhook, payload URL
 `https://<your-domain>/api/v1/github/webhook`, content type
@@ -534,12 +548,12 @@ The chat plus its messages in chronological order.
 
 Each message carries a `status`:
 
-| `status`                | Meaning                                                                             |
-| ----------------------- | ----------------------------------------------------------------------------------- |
-| `complete`              | Finished; `answer` is populated.                                                    |
-| `interrupted`           | The stream was cut short. `content` holds what arrived, but `answer` is **`null`**. |
-| `failed`                | Generation failed. `error_code` says why; `answer` is `null`.                       |
-| `pending` / `streaming` | Still in flight.                                                                    |
+| `status`                | Meaning                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `complete`              | Finished; `answer` is populated.                                                                                |
+| `interrupted`           | The stream was cut short. `content` is **`null`** and `error_code` is `STREAM_INTERRUPTED`; `answer` is `null`. |
+| `failed`                | Generation failed. `error_code` says why; `content` and `answer` are `null`.                                    |
+| `pending` / `streaming` | Still in flight.                                                                                                |
 
 This is the rule that makes truncation visible: **a message that did not finish
 never exposes a finished-looking answer**. `toStoredMessage` in
@@ -581,6 +595,13 @@ another session returns **404** — not a 200 whose body happens to contain an
 error event. Once a stream starts the status is fixed at 200 and cannot be
 changed.
 
+The same preflight refuses a chat bound to a different repository and a chat
+bound to a branch that is not the indexed branch. Both are a normal **409
+`CONFLICT`** error envelope rather than an SSE `error`. A repository with no
+index keeps its established behaviour: the stream opens, no model is called, and
+the terminal event is `error` with code `REPOSITORY_NOT_INDEXED`; the assistant
+turn is recorded as `failed` with `content: null`.
+
 Event sequence, in order:
 
 ```jsonc
@@ -601,7 +622,9 @@ On failure, `error` is emitted and the stream ends without `done`:
 Guarantees:
 
 - A stream that disconnects before `final` is persisted as `interrupted`, never
-  as a complete answer.
+  as a complete answer. `content` is stored as `null`: the raw deltas are JSON
+  progress output, not an answer, and preserving them would make a truncated
+  response look like text the model produced as a final result.
 - `delta` frames carry the model's **raw** output, which is JSON. They exist so
   the UI can show progress; the answer the UI stores and renders is always the
   verified result from `final`.

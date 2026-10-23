@@ -141,6 +141,14 @@ so concurrent callers cannot interleave between the read and the write.
 The window is keyed on the row rather than reset by a scheduled job, and stale
 rows are pruned on write, so nothing needs a cron for the limiter itself.
 
+The bucket key is the route, method, client address and an identity: the
+existing session id, or `new-session` for a request whose session was just
+minted. A cookie-less caller receives a fresh session on every request, so
+keying on that new id would hand it a fresh budget each time. Such requests share
+one bucket per address until the client sends its cookie back
+(`api-route.test.ts` → "does not let a cookie-less caller mint a fresh bucket
+per request").
+
 _Limitation:_ the shared counter costs one database round trip per request. Set
 `RATE_LIMIT_DISTRIBUTED=false` to fall back to the in-process window, which is
 free and correct for a single instance — but N instances then mean N times the

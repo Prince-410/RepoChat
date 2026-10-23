@@ -144,10 +144,12 @@ app_sessions ──< github_connections
 Two decisions worth calling out:
 
 - **`code_files` is unique on `(repository_id, branch, path)`**, not on commit.
-  The row holds the _active_ snapshot; `content_hash` is what lets an
-  incremental sync skip re-embedding an unchanged file, and a path that
-  disappears is deleted rather than superseded. This matches the brief's
-  "remove deleted files/chunks from active indexes".
+  The row holds the _active_ snapshot; `content_hash` stores the git blob SHA,
+  so an incremental sync compares it with the tree entry and reuses an unchanged
+  file's chunks without downloading it. Reused rows are stamped with the new
+  commit before the snapshot totals are read, and a path that disappears is
+  deleted rather than superseded. This matches the brief's "remove deleted
+  files/chunks from active indexes".
 - **`code_chunks.search_vector` is a stored generated column** using the
   `simple` text-search configuration. English stemming would mangle identifiers
   like `get_user_by_id`, so it is deliberately disabled.
@@ -170,6 +172,12 @@ atomically with `for update skip locked`, so several workers can drain the queue
 without double-processing. A partial unique index
 (`where status in ('queued','running')`) makes a double-click on "Sync" a
 no-op at the database level rather than a race in application code.
+
+Claiming only sees `queued` rows, so a worker that dies mid-job would strand its
+`running` row forever. Each tick calls `fn_fail_stale_jobs` first to requeue
+jobs whose heartbeat expired. Progress writes refresh `locked_at`, which makes
+that write the heartbeat: a legitimately long index is not requeued and run
+twice just because it takes longer than the stale threshold.
 
 - **Development**: the runner starts lazily in-process.
 - **Production on Workers**: set `INDEX_WORKER_ENABLED=false` and call
@@ -198,14 +206,16 @@ Three decisions matter:
 **Ownership is checked before the headers are sent.** Once a stream starts the
 status is fixed at 200. Doing the check inside the stream would mean a foreign
 chat id came back as a 200 whose body contained an error event —
-indistinguishable from a failure part-way through a real answer. The route
-handler calls `loadChat` first, so the refusal is an honest 404.
+indistinguishable from a failure part-way through a real answer. `streamAnswer`
+loads the chat and repository, checks the chat's repository and branch against
+the one actually indexed, and returns a normal error envelope for a mismatch.
 
 **An interrupted stream is never saved as a complete answer.** On any failure the
-assistant message is written with `status: "interrupted"` or `"failed"`, keeping
-whatever text had arrived in `content` but leaving `answer` null. A UI that
-reopens the chat later must be able to tell "this is the answer" from "this got
-cut off", and a truncated answer presented as complete is worse than no answer.
+assistant message is written with `status: "interrupted"` or `"failed"` and
+`content: null`, leaving `answer` null. Deltas are persistence-ineligible: they
+are raw JSON progress output, and keeping them would make a truncated response
+look like a finished answer. A UI that reopens the chat later must be able to
+tell "this is the answer" from "this got cut off".
 
 **Deltas are not the answer.** `delta` frames carry the model's raw output, which
 is JSON, and exist only so the UI can show progress. What gets stored and

@@ -51,7 +51,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
-Required for the public demo to work end to end:
+Required for authenticated repository access:
 
 | Variable                                                     | Purpose                  |
 | ------------------------------------------------------------ | ------------------------ |
@@ -61,8 +61,9 @@ Required for the public demo to work end to end:
 | `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | Indexing                 |
 | `LLM_API_KEY`, `LLM_MODEL`                                   | Answer generation        |
 
-Optional: `TOKEN_ENCRYPTION_KEY` (only for private repos), `GITHUB_CLIENT_ID` /
-`GITHUB_CLIENT_SECRET` (private repos), `GITHUB_WEBHOOK_SECRET` (push webhooks).
+`TOKEN_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, and `GITHUB_CLIENT_SECRET` are
+required for every repository feature. `GITHUB_WEBHOOK_SECRET` is optional and
+needed only for push webhooks.
 
 Check the result without starting anything else:
 
@@ -72,13 +73,17 @@ curl -s localhost:8080/api/v1/health/ready | jq
 
 A `503` lists every missing variable by name.
 
-## 4. GitHub OAuth (only for private repositories)
+## 4. GitHub OAuth (required for repository access)
 
 1. <https://github.com/settings/developers> → **OAuth Apps** → **New OAuth App**
 2. Authorization callback URL — must match exactly, no trailing slash:
    - local: `http://localhost:8080/api/v1/github/callback`
    - production: `https://<your-domain>/api/v1/github/callback`
-3. Copy the client id and secret into `.env`.
+3. Copy the client ID and secret into `.env`, alongside `SESSION_SECRET` and
+   `TOKEN_ENCRYPTION_KEY`.
+4. Apply every additive migration, including `0004_oauth_states.sql`, before
+   accepting sign-ins. It records only a hash of each short-lived OAuth nonce
+   and prevents callback replay.
 
 The app requests the narrowest scopes that support the product. A public
 repository is indexed through the unauthenticated API, so a visitor who never
