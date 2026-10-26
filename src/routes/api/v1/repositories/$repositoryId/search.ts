@@ -82,7 +82,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/search"
               query,
             });
           },
-        { rateLimitPerMinute: 60 },
+        { requireGitHub: true, rateLimitPerMinute: 60 },
       ),
     },
   },

@@ -114,7 +114,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/files/c
               truncated,
             });
           },
-        { rateLimitPerMinute: 120 },
+        { requireGitHub: true, rateLimitPerMinute: 120 },
       ),
     },
   },

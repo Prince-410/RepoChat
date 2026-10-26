@@ -59,7 +59,7 @@ export const Route = createFileRoute("/api/v1/internal/jobs/tick")({
             const result = await tickOnce();
             return ok(result);
           },
-        { requiresSession: false, rateLimitPerMinute: 60 },
+        { requiresSession: false, skipCsrf: true, rateLimitPerMinute: 60 },
       ),
     },
   },

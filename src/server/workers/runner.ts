@@ -23,12 +23,14 @@ import { logger } from "../core/logger";
 import { GitHubClient } from "../services/github/client";
 import { Embedder, readEmbedderConfig } from "../ingestion/embedder";
 import { indexRepository } from "../ingestion/indexer";
-import { loadRow } from "../services/github/repository-service";
+import { requireRepositoryToken } from "../services/github/connection-service";
+import { loadRowAnyAccount } from "../services/github/repository-service";
 import {
   claimJobs,
   completeJob,
   failJob,
   markRepository,
+  recoverStaleJobs,
   updateJobProgress,
   type IndexJobRow,
 } from "../services/indexing/job-service";
@@ -52,6 +54,11 @@ export interface TickResult {
 export async function tickOnce(): Promise<TickResult> {
   const env = getServerEnv();
   const concurrency = Math.max(1, env.INDEX_WORKER_CONCURRENCY);
+
+  // A worker that crashed mid-job left its row `running`; claiming only sees
+  // `queued`, so recovery must happen before the claim or the job is stranded.
+  const recovered = await recoverStaleJobs();
+  if (recovered > 0) logger.info("index_worker.stale_jobs_requeued", { recovered });
 
   const jobs = await claimJobs(concurrency);
   if (jobs.length === 0) return { claimed: 0, succeeded: 0, failed: 0 };
@@ -90,7 +97,20 @@ export async function tickOnce(): Promise<TickResult> {
 }
 
 async function processJob(job: IndexJobRow): Promise<void> {
-  const repository = await loadRow(job.session_id, job.repository_id);
+  const startedAt = Date.now();
+  // The worker is privileged, but never trusts identifiers blindly: the
+  // repository is resolved through its *persisted* session ownership, and the
+  // authorization to reach GitHub is re-checked before any fetch begins. The
+  // credential belongs to the repository's own account, not the active one, so
+  // switching accounts never changes which identity indexes what. A connection
+  // deleted (or GitHub permission lost) between enqueue and claim fails the job
+  // here instead of half-indexing with someone else's budget - there is none to
+  // fall back to by design.
+  const repository = await loadRowAnyAccount(job.session_id, job.repository_id);
+  // Authorization re-check. The indexer resolves the same credential itself;
+  // an explicit check here means a job whose credential vanished after enqueue
+  // fails before any repository row is touched.
+  await requireRepositoryToken(repository);
 
   await markRepository(job.repository_id, {
     status: "indexing",
@@ -107,6 +127,7 @@ async function processJob(job: IndexJobRow): Promise<void> {
     {
       repositoryId: job.repository_id,
       sessionId: job.session_id,
+      connectionId: repository.connection_id,
       owner: repository.owner,
       repo: repository.name,
       branch: job.branch,
@@ -137,16 +158,18 @@ async function processJob(job: IndexJobRow): Promise<void> {
     commitSha: outcome.commitSha,
     filesIndexed: outcome.filesProcessed,
     chunksCreated: outcome.chunksCreated,
-    linesIndexed: 0,
-    bytesIndexed: 0,
+    linesIndexed: outcome.linesIndexed,
+    bytesIndexed: outcome.bytesIndexed,
   });
 
   logger.info("index_worker.job_succeeded", {
     jobId: job.id,
     repositoryId: job.repository_id,
     filesProcessed: outcome.filesProcessed,
+    filesReused: outcome.filesReused,
+    filesRemoved: outcome.filesRemoved,
     chunksCreated: outcome.chunksCreated,
-    latencyMs: 0,
+    latencyMs: Date.now() - startedAt,
   });
 }
 
@@ -165,9 +188,11 @@ function isRetryable(error: AppError, job: IndexJobRow): boolean {
 function friendlySummary(error: AppError): string {
   switch (error.code) {
     case "GITHUB_RATE_LIMITED":
-      return "GitHub rate limit reached. Connect a GitHub account to raise the limit, then sync again.";
+      return "GitHub rate limit reached. Try again later, then sync again.";
+    case "GITHUB_AUTH_FAILED":
+      return "The stored GitHub credential was revoked or expired. Reconnect GitHub, then sync again.";
     case "GITHUB_PERMISSION_DENIED":
-      return "GitHub denied access to this repository.";
+      return "GitHub denied access to this repository. Check that your GitHub account can read it, then sync again.";
     case "GITHUB_REPO_NOT_FOUND":
       return "The repository or branch could not be found on GitHub.";
     case "VALIDATION_FAILED":

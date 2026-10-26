@@ -8,8 +8,10 @@
  */
 
 import { AppError } from "../../core/errors";
+import { logger } from "../../core/logger";
 import { getDb, requireOk } from "../../db/supabase";
 import { assertRepositoryOwnership } from "../../core/session";
+import { assertBranch } from "../github/identifiers";
 import { loadRow } from "../github/repository-service";
 
 export interface IndexJobRow {
@@ -72,10 +74,14 @@ export interface EnqueueOptions {
 export async function enqueueIndexJob(options: EnqueueOptions): Promise<IndexJobRow> {
   const repository = await loadRow(options.sessionId, options.repositoryId);
 
-  const branch = options.branch ?? repository.selected_branch ?? repository.default_branch;
-  if (!branch) {
+  const requested = options.branch ?? repository.selected_branch ?? repository.default_branch;
+  if (!requested) {
     throw new AppError("BAD_REQUEST", { message: "No branch selected for this repository." });
   }
+  // Branch names reach a GitHub API path and a database column. Validate them
+  // here as well as in the route schema, so every caller of this service - the
+  // webhook included - gets the same rule.
+  const branch = assertBranch(requested);
 
   const { data: active } = await getDb()
     .from("index_jobs")
@@ -132,6 +138,27 @@ export async function getJob(
   return data as unknown as IndexJobRow;
 }
 
+/**
+ * Releases jobs whose worker heartbeats stopped.
+ *
+ * `fn_claim_index_jobs` only claims `queued` rows, so a process that dies while
+ * a job is `running` leaves it stranded forever unless this runs first. The
+ * database function returns the job to `queued` with `JOB_WORKER_LOST`, and is
+ * safe to call repeatedly.
+ */
+export async function recoverStaleJobs(staleSeconds = 600): Promise<number> {
+  const { data, error } = await getDb().rpc("fn_fail_stale_jobs", {
+    p_stale_seconds: staleSeconds,
+  });
+  if (error) {
+    // Recovery is best-effort: a failure here must not stop fresh jobs from
+    // being claimed. It is logged rather than swallowed entirely.
+    logger.warn("index_worker.stale_recovery_failed", { logReason: error.message });
+    return 0;
+  }
+  return typeof data === "number" ? data : 0;
+}
+
 /** Atomically claims up to `limit` queued jobs for this worker. */
 export async function claimJobs(limit: number): Promise<IndexJobRow[]> {
   const { data, error } = await getDb().rpc("fn_claim_index_jobs", { p_limit: limit });
@@ -156,6 +183,10 @@ export async function updateJobProgress(jobId: string, update: ProgressUpdate): 
   const patch: Record<string, unknown> = {
     step: update.step,
     progress_percent: Math.max(0, Math.min(100, Math.round(update.progressPercent))),
+    // Heartbeat: a large repository can legitimately index for longer than the
+    // stale threshold, so every progress write renews the lock. Without this,
+    // recovery would requeue a job that is still working and index it twice.
+    locked_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
   if (update.filesDiscovered !== undefined) patch["files_discovered"] = update.filesDiscovered;

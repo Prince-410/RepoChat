@@ -52,17 +52,15 @@ interface PushPayload {
 }
 
 /**
- * Verifies and handles one delivery.
+ * Fails closed unless the raw body carries a valid GitHub HMAC.
  *
- * Returns 200-shaped results rather than throwing for "nothing to do", because
- * a non-2xx makes GitHub redeliver. Genuine misconfiguration - no secret set -
- * is still an error, so it surfaces in logs and health rather than being
- * swallowed.
+ * Exported so every event type - including pings and events that are otherwise
+ * ignored - is authenticated before `X-GitHub-Event` is inspected.
  */
-export async function handlePushDelivery(
+export async function verifyWebhookDelivery(
   rawBody: string,
   signatureHeader: string | null,
-): Promise<WebhookResult> {
+): Promise<void> {
   if (rawBody.length > MAX_BODY_BYTES) {
     throw new AppError("PAYLOAD_TOO_LARGE", {
       message: "Webhook payload is too large.",
@@ -78,7 +76,50 @@ export async function handlePushDelivery(
       logReason: "webhook signature absent or invalid",
     });
   }
+}
 
+export interface WebhookAck extends WebhookResult {
+  /** Present for a GitHub `ping`. */
+  zen?: string;
+  /** Present when the event type is acknowledged but not handled. */
+  ignored?: string;
+}
+
+/**
+ * Authenticates and dispatches one delivery.
+ *
+ * Returns 200-shaped results rather than throwing for "nothing to do", because
+ * a non-2xx makes GitHub redeliver. Genuine misconfiguration - no secret set -
+ * is still an error, so it surfaces in logs and health rather than being
+ * swallowed.
+ */
+export async function handleWebhookDelivery(
+  rawBody: string,
+  signatureHeader: string | null,
+  eventType: string,
+): Promise<WebhookAck> {
+  await verifyWebhookDelivery(rawBody, signatureHeader);
+
+  if (eventType === "ping") {
+    return { accepted: true, duplicate: false, zen: "Answering a ping." };
+  }
+  if (eventType !== "push") {
+    return { accepted: true, duplicate: false, ignored: eventType };
+  }
+
+  return handleVerifiedPushDelivery(rawBody);
+}
+
+/** Verifies, then handles a push. Kept for callers that know the event type. */
+export async function handlePushDelivery(
+  rawBody: string,
+  signatureHeader: string | null,
+): Promise<WebhookResult> {
+  await verifyWebhookDelivery(rawBody, signatureHeader);
+  return handleVerifiedPushDelivery(rawBody);
+}
+
+async function handleVerifiedPushDelivery(rawBody: string): Promise<WebhookResult> {
   let payload: PushPayload;
   try {
     payload = JSON.parse(rawBody) as PushPayload;

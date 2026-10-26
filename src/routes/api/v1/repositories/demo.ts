@@ -1,9 +1,9 @@
 /**
  * Registers the public demo repository for this session.
  *
- * Works with no GitHub connection at all, because the demo repository is public
- * and is fetched through the unauthenticated API. This is what lets a visitor
- * try the product before creating an account.
+ * Requires a signed-in GitHub session: the demo repository is fetched with the
+ * session's own credential, and every registered repository belongs to an
+ * authenticated user.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
@@ -21,7 +21,7 @@ export const Route = createFileRoute("/api/v1/repositories/demo")({
             ]);
             return ok(await ensureDemoRepository(session.id), 201);
           },
-        { rateLimitPerMinute: 10 },
+        { requireGitHub: true, rateLimitPerMinute: 10 },
       ),
     },
   },

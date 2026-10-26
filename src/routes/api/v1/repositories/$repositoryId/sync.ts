@@ -31,15 +31,17 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/sync")(
               [import("@/server/services/indexing/job-service"), import("@/server/workers/runner")],
             );
 
-            // An empty body is a valid incremental sync, so a malformed body
-            // falls back to defaults rather than rejecting the request.
+            // An empty body is a valid incremental sync: `readJson` parses an
+            // empty string as `{}`. A malformed, oversized or wrongly typed
+            // body is still the caller's mistake and must not silently become
+            // a full sync with default parameters.
             const body = await readJson(
               request,
               z.object({
                 branch: z.string().min(1).max(255).optional(),
                 full_rebuild: z.boolean().optional(),
               }),
-            ).catch(() => ({}) as { branch?: string; full_rebuild?: boolean });
+            );
 
             const job = await enqueueIndexJob({
               sessionId: session.id,
@@ -53,7 +55,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/sync")(
           },
         // Indexing is the most GitHub-intensive operation this service
         // performs - roughly one API call per indexable file.
-        { rateLimitPerMinute: 10 },
+        { requireGitHub: true, rateLimitPerMinute: 10 },
       ),
     },
   },

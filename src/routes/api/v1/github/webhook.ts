@@ -32,7 +32,7 @@ export const Route = createFileRoute("/api/v1/github/webhook")({
         "/api/v1/github/webhook",
         ({ ok }) =>
           async ({ request, requestId }) => {
-            const [{ handlePushDelivery }, { AppError }] = await Promise.all([
+            const [{ handleWebhookDelivery }, { AppError }] = await Promise.all([
               import("@/server/services/github/webhook"),
               import("@/server/core/errors"),
             ]);
@@ -46,25 +46,16 @@ export const Route = createFileRoute("/api/v1/github/webhook")({
               throw new AppError("BAD_REQUEST", { message: "Could not read the request body." });
             }
 
-            // GitHub sends this as an event header. `ping` is what GitHub
+            // GitHub sends the event type as a header. `ping` is what GitHub
             // delivers when the hook is created, and answering it is how the
-            // owner finds out the URL and secret are right.
+            // owner finds out the URL and secret are right. Every event type
+            // is authenticated inside `handleWebhookDelivery` before the event
+            // is acted on, so even a ping without a valid HMAC is a 403.
             const eventType = request.headers.get("x-github-event") ?? "push";
-
-            if (eventType === "ping") {
-              return ok({ ok: true, zen: "Answering a ping.", request_id: requestId });
-            }
-
-            if (eventType !== "push") {
-              // Acknowledged rather than refused: GitHub retries anything that
-              // is not 2xx, and an unhandled event type is not our problem to
-              // retry.
-              return ok({ ok: true, ignored: eventType, request_id: requestId });
-            }
-
-            const result = await handlePushDelivery(
+            const result = await handleWebhookDelivery(
               raw,
               request.headers.get("x-hub-signature-256"),
+              eventType,
             );
 
             return ok({ ok: true, request_id: requestId, ...result });

@@ -79,7 +79,8 @@ function insertResult(table: string, values: Record<string, unknown>) {
   return { data: { id: 1 }, error: null };
 }
 
-const { handlePushDelivery } = await import("./webhook");
+const { handlePushDelivery, handleWebhookDelivery, verifyWebhookDelivery } =
+  await import("./webhook");
 
 async function sign(body: string, secret = SECRET): Promise<string> {
   return `sha256=${await hmacSha256(secret, body)}`;
@@ -165,6 +166,54 @@ describe("signature verification", () => {
       handlePushDelivery(body, `sha256=${await hmacSha256(SECRET, body)}`),
     ).rejects.toMatchObject({ status: 403 });
     expect(enqueued).toEqual([]);
+  });
+});
+
+describe("event authentication", () => {
+  const ping = JSON.stringify({ zen: "Non-blocking is better than blocking.", hook_id: 1 });
+
+  it("rejects an unsigned ping before acknowledging it", async () => {
+    // A ping used to be answered before the signature was checked, which let
+    // anyone confirm the endpoint was live and, worse, meant the HMAC rule was
+    // not applied uniformly across event types.
+    await expect(handleWebhookDelivery(ping, null, "ping")).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it("accepts a correctly signed ping", async () => {
+    const result = await handleWebhookDelivery(
+      ping,
+      `sha256=${await hmacSha256(SECRET, ping)}`,
+      "ping",
+    );
+    expect(result).toMatchObject({ accepted: true, duplicate: false });
+    expect(result.zen).toBeTruthy();
+  });
+
+  it("rejects an unsigned event type that is otherwise ignored", async () => {
+    await expect(
+      handleWebhookDelivery(JSON.stringify({ action: "opened" }), null, "issues"),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("acknowledges a signed event it does not handle", async () => {
+    const body = JSON.stringify({ action: "opened" });
+    const result = await handleWebhookDelivery(
+      body,
+      `sha256=${await hmacSha256(SECRET, body)}`,
+      "issues",
+    );
+    expect(result).toMatchObject({ accepted: true, ignored: "issues" });
+    expect(enqueued).toEqual([]);
+  });
+
+  it("exposes the same verification for every caller", async () => {
+    const body = push();
+    await expect(verifyWebhookDelivery(body, null)).rejects.toMatchObject({ status: 403 });
+    await expect(
+      verifyWebhookDelivery(body, `sha256=${await hmacSha256(SECRET, body)}`),
+    ).resolves.toBeUndefined();
   });
 });
 

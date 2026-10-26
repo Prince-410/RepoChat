@@ -85,7 +85,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/files/t
 
             return ok({ root, file_count: rows.length });
           },
-        { rateLimitPerMinute: 60 },
+        { requireGitHub: true, rateLimitPerMinute: 60 },
       ),
     },
   },

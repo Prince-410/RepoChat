@@ -94,7 +94,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/stats")
               indexed_commit_sha: commitSha,
             });
           },
-        { rateLimitPerMinute: 60 },
+        { requireGitHub: true, rateLimitPerMinute: 60 },
       ),
     },
   },

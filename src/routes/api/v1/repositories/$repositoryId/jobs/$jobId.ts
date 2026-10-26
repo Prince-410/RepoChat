@@ -21,7 +21,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/jobs/$j
             const job = await getJob(session.id, params["repositoryId"], params["jobId"]);
             return ok(toJobResponse(job));
           },
-        { rateLimitPerMinute: 120 },
+        { requireGitHub: true, rateLimitPerMinute: 120 },
       ),
     },
   },

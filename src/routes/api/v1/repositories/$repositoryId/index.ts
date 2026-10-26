@@ -28,7 +28,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/")({
             ]);
             return ok(await getRepository(session.id, params["repositoryId"]));
           },
-        { rateLimitProfile: "read" },
+        { requireGitHub: true, rateLimitProfile: "read" },
       ),
 
       DELETE: defineRoute<RepoParams>(
@@ -44,7 +44,7 @@ export const Route = createFileRoute("/api/v1/repositories/$repositoryId/")({
           },
         // Deleting a repository destroys its index and every answer derived
         // from it, so it is deliberately the slowest write in the API.
-        { rateLimitProfile: "strict" },
+        { requireGitHub: true, rateLimitProfile: "strict" },
       ),
     },
   },

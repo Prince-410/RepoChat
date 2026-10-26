@@ -43,6 +43,7 @@ export const Route = createFileRoute("/api/v1/repositories/action")({
               repositoryId: body.repository_id,
               action: body.action,
               target: body.target,
+              branch: body.branch,
               signal: request.signal,
             });
 
@@ -52,11 +53,12 @@ export const Route = createFileRoute("/api/v1/repositories/action")({
               action: result.action,
               label: result.label,
               commit_sha: result.commitSha,
+              branch: result.branch,
               model: result.model,
               latency_ms: result.latencyMs,
             });
           },
-        { rateLimitProfile: "ask", logClientAddress: true },
+        { requireGitHub: true, rateLimitProfile: "ask", logClientAddress: true },
       ),
     },
   },

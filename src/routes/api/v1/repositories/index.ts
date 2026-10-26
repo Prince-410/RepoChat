@@ -11,12 +11,17 @@ import { defineRoute } from "@/server/core/route";
 export const Route = createFileRoute("/api/v1/repositories/")({
   server: {
     handlers: {
-      GET: defineRoute("/api/v1/repositories", ({ ok, pagination }) => async ({ session, url }) => {
-        const [{ listRepositories }] = await Promise.all([
-          import("@/server/services/github/repository-service"),
-        ]);
-        return ok(await listRepositories(session.id, pagination(url, 25, 100)));
-      }),
+      GET: defineRoute(
+        "/api/v1/repositories",
+        ({ ok, pagination }) =>
+          async ({ session, url }) => {
+            const [{ listRepositories }] = await Promise.all([
+              import("@/server/services/github/repository-service"),
+            ]);
+            return ok(await listRepositories(session.id, pagination(url, 25, 100)));
+          },
+        { requireGitHub: true, rateLimitProfile: "read" },
+      ),
 
       /**
        * Registers a repository the caller can already reach on GitHub.
@@ -48,7 +53,7 @@ export const Route = createFileRoute("/api/v1/repositories/")({
                 : { owner: body.owner, repo: body.repo };
             return ok(await registerRepository(session.id, input), 201);
           },
-        { rateLimitPerMinute: 10 },
+        { requireGitHub: true, rateLimitPerMinute: 10 },
       ),
     },
   },

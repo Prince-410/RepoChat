@@ -21,12 +21,11 @@
  */
 
 import { getServerEnv } from "../config/env";
-import { AppError } from "../core/errors";
-import { sha256Hex } from "../core/crypto";
+import { AppError, isAppError } from "../core/errors";
 import { logger } from "../core/logger";
 import { getDb } from "../db/supabase";
 import { GitHubClient, type GitHubTreeEntry } from "../services/github/client";
-import { getAccessToken, publicRepoToken } from "../services/github/connection-service";
+import { requireRepositoryToken } from "../services/github/connection-service";
 import { assertBranch } from "../services/github/identifiers";
 import {
   BINARY_SNIFF_BYTES,
@@ -42,15 +41,22 @@ import { Embedder, readEmbedderConfig, toVectorLiteral } from "./embedder";
 export interface IndexTarget {
   repositoryId: string;
   sessionId: string;
+  /**
+   * Account that owns the repository. Indexing uses this account's credential
+   * even when another account is active, so a switch cannot swap identities
+   * mid-index.
+   */
+  connectionId?: string | null;
   owner: string;
   repo: string;
   branch: string;
   /** When true, every file is re-fetched even if its hash is unchanged. */
   fullRebuild: boolean;
   /**
-   * Decides whether a shared server-side GitHub token may stand in for the
-   * caller's own. Carried here rather than looked up, so "public only" is
-   * decided once from stored state instead of per request.
+   * Kept from stored state so a sync cannot be started against a repository
+   * whose visibility changed without a fresh GitHub read. Indexing uses only
+   * the session's own credential; the visibility informs diagnostics and
+   * future checks, never a token choice.
    */
   visibility: "public" | "private" | "internal";
 }
@@ -69,7 +75,58 @@ export interface IndexOutcome extends IndexProgress {
   commitSha: string;
   filesRemoved: number;
   filesReused: number;
+  linesIndexed: number;
+  bytesIndexed: number;
   truncated: boolean;
+}
+
+interface ExistingFile {
+  id: string;
+  contentHash: string;
+}
+
+/**
+ * Splits the tree into files that must be fetched and files whose stored chunks
+ * can be reused.
+ *
+ * GitHub's tree entry carries the git blob SHA, which is a content hash of the
+ * exact bytes. The stored `content_hash` is the same value for files indexed by
+ * this version, so an unchanged blob can be recognised without downloading it.
+ * A `full_rebuild` deliberately bypasses reuse.
+ */
+export function selectIncrementalWork<T extends { entry: { sha: string }; path: string }>(
+  selected: T[],
+  existing: Map<string, ExistingFile>,
+  fullRebuild: boolean,
+): { toProcess: T[]; reused: { item: T; fileId: string }[] } {
+  if (fullRebuild) {
+    return { toProcess: [...selected], reused: [] };
+  }
+
+  const toProcess: T[] = [];
+  const reused: { item: T; fileId: string }[] = [];
+  for (const item of selected) {
+    const previous = existing.get(item.path);
+    if (previous && previous.contentHash === item.entry.sha) {
+      reused.push({ item, fileId: previous.id });
+    } else {
+      toProcess.push(item);
+    }
+  }
+  return { toProcess, reused };
+}
+
+/**
+ * Counts source lines the same way the chunker does: a trailing newline ends
+ * the last line, it does not start an empty extra one. Without this, every
+ * newline-terminated file reports one more line than the file endpoint can
+ * return, inflating `lines_indexed`.
+ */
+export function countSourceLines(text: string): number {
+  if (text.length === 0) return 0;
+  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines.length;
 }
 
 export interface IndexerDeps {
@@ -100,6 +157,20 @@ function bytesToText(bytes: Uint8Array): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 
+/**
+ * GitHub's tree entry `sha` is the git blob SHA: SHA-1 over
+ * `blob <length>\0<bytes>`. Recomputing it proves the fetched content is the
+ * object the tree named, not a truncated or substituted response.
+ */
+async function gitBlobSha(bytes: Uint8Array): Promise<string> {
+  const header = new TextEncoder().encode(`blob ${bytes.length}\u0000`);
+  const payload = new Uint8Array(header.length + bytes.length);
+  payload.set(header, 0);
+  payload.set(bytes, header.length);
+  const digest = await crypto.subtle.digest("SHA-1", payload);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function indexRepository(
   target: IndexTarget,
   deps: IndexerDeps = {},
@@ -123,11 +194,15 @@ export async function indexRepository(
     await deps.onProgress?.({ ...progress });
   };
 
-  // A private repository cannot be read without the caller's own credential.
-  // A public one may fall back to the deployment's shared token, which is what
-  // makes indexing work at all on a 60/hour anonymous budget.
-  const own = await getAccessToken(target.sessionId);
-  const token = own ?? (target.visibility === "public" ? publicRepoToken() : undefined);
+  // Only the session's own credential is used, resolved through the repository
+  // that owns the job - never whichever account happens to be active now. A
+  // missing or invalid credential fails closed; an unauthenticated run (60
+  // requests/hour against GitHub, or none against a private repository) is not
+  // an acceptable degrading of an indexing job.
+  const token = await requireRepositoryToken({
+    session_id: target.sessionId,
+    connection_id: target.connectionId ?? null,
+  });
 
   await report("resolving commit");
   const commitSha = await github.getBranchCommitSha(target.owner, target.repo, branch, { token });
@@ -174,27 +249,11 @@ export async function indexRepository(
   }
 
   // --- sync: reuse unchanged files ------------------------------------------
-  const existing = await loadExistingHashes(target.repositoryId, branch);
-  const seenPaths = new Set<string>();
-  const toProcess: typeof selected = [];
-  let filesReused = 0;
-
-  if (target.fullRebuild) {
-    toProcess.push(...selected);
-  } else {
-    for (const item of selected) {
-      seenPaths.add(item.path);
-      if (existing.get(item.path) === undefined) {
-        toProcess.push(item);
-      } else {
-        // Hash unknown until fetched; conservatively refetch. GitHub's ETag
-        // makes a repeat fetch cheap and it does not consume rate limit when
-        // the content is unchanged.
-        toProcess.push(item);
-      }
-    }
-    filesReused = 0;
-  }
+  const existing = target.fullRebuild
+    ? new Map<string, ExistingFile>()
+    : await loadExistingHashes(target.repositoryId, branch);
+  const { toProcess, reused } = selectIncrementalWork(selected, existing, target.fullRebuild);
+  const filesReused = reused.length;
 
   // --- fetch, chunk ---------------------------------------------------------
   const prepared: PreparedChunk[] = [];
@@ -224,6 +283,13 @@ export async function indexRepository(
         blob.encoding === "base64"
           ? decodeBase64(blob.content)
           : new TextEncoder().encode(blob.content);
+
+      const actualSha = await gitBlobSha(bytes);
+      if (actualSha !== entry.sha) {
+        throw new AppError("INTERNAL_ERROR", {
+          logReason: `blob content hash did not match the tree entry for ${path}`,
+        });
+      }
 
       if (bytes.length > limits.maxFileBytes) {
         progress.filesSkipped += 1;
@@ -266,19 +332,40 @@ export async function indexRepository(
       prepared.push({
         path,
         language,
-        contentHash: await sha256Hex(text),
+        // The git blob SHA is content-addressed and was just verified against
+        // the fetched bytes, so it is the value a later sync can compare with
+        // the tree without downloading the file again.
+        contentHash: entry.sha,
         sizeBytes: bytes.length,
-        lineCount: text.split("\n").length,
+        lineCount: countSourceLines(text),
         chunks,
       });
     } catch (error) {
-      // One unreadable file must not abort the whole repository.
-      progress.filesFailed += 1;
-      logger.warn("indexer.file_failed", {
-        repositoryId: target.repositoryId,
-        logReason: error instanceof Error ? error.message : "unknown",
-      });
+      // A blob that disappeared between the tree read and the fetch is stale
+      // metadata, not a reason to abandon the repository. Anything else -
+      // rate limiting, permission, timeout, provider failure - must abort so
+      // the job is retried instead of being recorded as a successful partial
+      // index.
+      if (isAppError(error) && error.code === "GITHUB_REPO_NOT_FOUND") {
+        progress.filesFailed += 1;
+        logger.warn("indexer.file_missing", {
+          repositoryId: target.repositoryId,
+          logReason: error.logReason ?? "blob not found",
+        });
+        continue;
+      }
+      throw error;
     }
+  }
+
+  // If every selected file failed, writing an empty snapshot and reporting
+  // success would erase a previously good index while telling the user it was
+  // refreshed. A repository with only intentionally skipped files (empty or
+  // binary) is different and still completes.
+  if (prepared.length === 0 && reused.length === 0 && progress.filesFailed > 0) {
+    throw new AppError("INTERNAL_ERROR", {
+      logReason: `all ${progress.filesFailed} selected files failed to fetch`,
+    });
   }
 
   // --- embed ----------------------------------------------------------------
@@ -313,12 +400,20 @@ export async function indexRepository(
   progress.progressPercent = 96;
   await report("writing index");
 
+  // Only files actually present in the new snapshot may be kept. A selected
+  // path that was skipped as empty/binary, or whose blob disappeared, must not
+  // preserve its old content just because its path is still in the tree.
   const filesRemoved = await deleteStaleFiles(target.repositoryId, branch, [
-    ...seenPaths,
+    ...reused.map((item) => item.item.path),
     ...prepared.map((file) => file.path),
   ]);
 
-  const written = await writeChunks({
+  // Unchanged files keep their chunks and vectors, but the snapshot moved to a
+  // new commit. Their rows - including every chunk - must be stamped with that
+  // commit or retrieval scoped to the new commit cannot see them.
+  await updateReusedFiles(target.repositoryId, branch, commitSha, reused);
+
+  await writeChunks({
     target,
     commitSha,
     branch,
@@ -328,6 +423,11 @@ export async function indexRepository(
     vectors,
   });
 
+  // Report what the snapshot actually contains, not just what this run
+  // fetched. Reused files count toward the repository's totals.
+  const totals = await readSnapshotTotals(target.repositoryId, branch, commitSha);
+  progress.filesProcessed = totals.files;
+  progress.chunksCreated = totals.chunks;
   progress.progressPercent = 100;
   await report("complete");
 
@@ -336,26 +436,102 @@ export async function indexRepository(
     commitSha,
     filesRemoved,
     filesReused,
+    linesIndexed: totals.lines,
+    bytesIndexed: totals.bytes,
     truncated: false,
-    filesProcessed: written,
   };
 }
 
 async function loadExistingHashes(
   repositoryId: string,
   branch: string,
-): Promise<Map<string, string>> {
+): Promise<Map<string, ExistingFile>> {
   const { data } = await getDb()
     .from("code_files")
-    .select("path, content_hash")
+    .select("id, path, content_hash")
     .eq("repository_id", repositoryId)
     .eq("branch", branch);
 
-  const map = new Map<string, string>();
-  for (const row of (data ?? []) as { path: string; content_hash: string }[]) {
-    map.set(row.path, row.content_hash);
+  const map = new Map<string, ExistingFile>();
+  for (const row of (data ?? []) as { id: string; path: string; content_hash: string }[]) {
+    map.set(row.path, { id: row.id, contentHash: row.content_hash });
   }
   return map;
+}
+
+/** Stamps reused file and chunk rows with the commit that now owns them. */
+async function updateReusedFiles(
+  repositoryId: string,
+  branch: string,
+  commitSha: string,
+  reused: { item: { path: string }; fileId: string }[],
+): Promise<void> {
+  if (reused.length === 0) return;
+  const db = getDb();
+  const BATCH = 100;
+
+  for (let i = 0; i < reused.length; i += BATCH) {
+    const ids = reused.slice(i, i + BATCH).map((entry) => entry.fileId);
+    const files = await db
+      .from("code_files")
+      .update({ commit_sha: commitSha })
+      .in("id", ids)
+      .eq("repository_id", repositoryId)
+      .eq("branch", branch);
+    if (files.error) {
+      throw new AppError("INTERNAL_ERROR", {
+        logReason: `reused file stamp failed: ${files.error.message}`,
+      });
+    }
+
+    const chunks = await db
+      .from("code_chunks")
+      .update({ commit_sha: commitSha })
+      .in("file_id", ids);
+    if (chunks.error) {
+      throw new AppError("INTERNAL_ERROR", {
+        logReason: `reused chunk stamp failed: ${chunks.error.message}`,
+      });
+    }
+  }
+}
+
+async function readSnapshotTotals(
+  repositoryId: string,
+  branch: string,
+  commitSha: string,
+): Promise<{ files: number; chunks: number; lines: number; bytes: number }> {
+  const db = getDb();
+  const [filesResult, chunksResult] = await Promise.all([
+    db
+      .from("code_files")
+      .select("line_count, size_bytes", { count: "exact" })
+      .eq("repository_id", repositoryId)
+      .eq("branch", branch)
+      .eq("commit_sha", commitSha),
+    db
+      .from("code_chunks")
+      .select("id", { count: "exact", head: true })
+      .eq("repository_id", repositoryId)
+      .eq("branch", branch)
+      .eq("commit_sha", commitSha),
+  ]);
+
+  if (filesResult.error || chunksResult.error) {
+    throw new AppError("INTERNAL_ERROR", {
+      logReason: `snapshot totals failed: ${
+        filesResult.error?.message ?? chunksResult.error?.message ?? "unknown"
+      }`,
+    });
+  }
+
+  const rows = (filesResult.data ?? []) as { line_count: number; size_bytes: number }[];
+  return {
+    files: filesResult.count ?? rows.length,
+    chunks: chunksResult.count ?? 0,
+    lines: rows.reduce((total, row) => total + (row.line_count ?? 0), 0),
+    bytes: rows.reduce((total, row) => total + (row.size_bytes ?? 0), 0),
+  };
 }
 
 /** Removes indexed files that no longer exist in the tree. */
@@ -365,20 +541,32 @@ async function deleteStaleFiles(
   presentPaths: string[],
 ): Promise<number> {
   const db = getDb();
-  const { data } = await db
+  const { data, error } = await db
     .from("code_files")
     .select("id, path")
     .eq("repository_id", repositoryId)
     .eq("branch", branch);
 
+  if (error) {
+    throw new AppError("INTERNAL_ERROR", {
+      logReason: `stale file lookup failed: ${error.message}`,
+    });
+  }
+
+  const present = new Set(presentPaths);
   const stale = ((data ?? []) as { id: string; path: string }[]).filter(
-    (row) => !presentPaths.includes(row.path),
+    (row) => !present.has(row.path),
   );
   if (stale.length === 0) return 0;
 
   for (const row of stale) {
     // Chunks cascade from the file row.
-    await db.from("code_files").delete().eq("id", row.id);
+    const removed = await db.from("code_files").delete().eq("id", row.id);
+    if (removed.error) {
+      throw new AppError("INTERNAL_ERROR", {
+        logReason: `stale file delete failed: ${removed.error.message}`,
+      });
+    }
   }
   return stale.length;
 }
@@ -420,17 +608,31 @@ async function writeChunks(args: WriteArgs): Promise<number> {
       .single();
 
     const fileId = (fileRow.data as { id: string } | null)?.id;
-    if (!fileId) continue;
+    if (fileRow.error || !fileId) {
+      throw new AppError("INTERNAL_ERROR", {
+        logReason: `file write failed: ${fileRow.error?.message ?? "no row returned"}`,
+      });
+    }
 
     // Replace this file's chunks wholesale: content changed, so every chunk and
     // its vector are stale. Other files are untouched.
-    await db.from("code_chunks").delete().eq("file_id", fileId);
+    const removed = await db.from("code_chunks").delete().eq("file_id", fileId);
+    if (removed.error) {
+      throw new AppError("INTERNAL_ERROR", {
+        logReason: `old chunk delete failed: ${removed.error.message}`,
+      });
+    }
 
     const baseIndex = flatChunks.findIndex((item) => item.file === file);
+    if (baseIndex === -1) {
+      throw new AppError("INTERNAL_ERROR", { logReason: "chunk/vector index is inconsistent" });
+    }
     for (let i = 0; i < file.chunks.length; i += 1) {
       const chunk = file.chunks[i] as Chunk;
       const vector = vectors[baseIndex + i];
-      if (!vector) continue;
+      if (!vector) {
+        throw new AppError("INTERNAL_ERROR", { logReason: "missing embedding for chunk" });
+      }
 
       const { error } = await db.from("code_chunks").insert({
         file_id: fileId,
@@ -452,11 +654,13 @@ async function writeChunks(args: WriteArgs): Promise<number> {
         chunker_version: CHUNKER_VERSION,
       });
       if (error) {
-        logger.warn("indexer.chunk_write_failed", {
-          repositoryId: target.repositoryId,
-          logReason: error.message,
+        // The file row already carries the new content hash. Leaving it behind
+        // would make the next incremental sync reuse a file whose chunks are
+        // missing, so remove it and let the retry refetch from scratch.
+        await db.from("code_files").delete().eq("id", fileId);
+        throw new AppError("INTERNAL_ERROR", {
+          logReason: `chunk write failed: ${error.message}`,
         });
-        continue;
       }
       written += 1;
     }
