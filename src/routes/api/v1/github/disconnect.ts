@@ -1,10 +1,12 @@
 /**
- * Removes the stored GitHub credential for this session.
+ * Disconnects the active GitHub account.
  *
- * Repositories and chats are deliberately kept: they belong to the session,
- * not to the GitHub identity, and a user who disconnects may still want to read
- * previous answers. Indexed content for a *private* repository is deleted,
- * because the authorization to hold it has been withdrawn.
+ * An account owns the repositories and chats created under it, so removing it
+ * removes those too (in one transaction, via `fn_remove_github_connection`). If
+ * another account is connected, it becomes active; otherwise the session
+ * becomes anonymous.
+ *
+ * Use `/api/v1/github/accounts` to remove a specific non-active account.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
@@ -13,36 +15,33 @@ import { defineRoute } from "@/server/core/route";
 export const Route = createFileRoute("/api/v1/github/disconnect")({
   server: {
     handlers: {
-      POST: defineRoute("/api/v1/github/disconnect", ({ ok }) => async ({ session }) => {
-        const [{ disconnect }, { getDb }] = await Promise.all([
-          import("@/server/services/github/connection-service"),
-          import("@/server/db/supabase"),
-        ]);
+      POST: defineRoute(
+        "/api/v1/github/disconnect",
+        ({ ok }) =>
+          async ({ session }) => {
+            const [{ disconnect, listConnections }] = await Promise.all([
+              import("@/server/services/github/connection-service"),
+            ]);
 
-        const removed = await disconnect(session.id);
+            const removal = await disconnect(session.id);
+            const accounts = await listConnections(session.id);
+            const active = accounts.find((account) => account.isActive);
 
-        // Drop private repositories (and, by cascade, their chunks) because the
-        // permission that justified storing them no longer exists.
-        const db = getDb();
-        const { data: privateRepos } = await db
-          .from("repositories")
-          .select("id")
-          .eq("session_id", session.id)
-          .neq("visibility", "public");
-
-        for (const repo of privateRepos ?? []) {
-          await db
-            .from("repositories")
-            .delete()
-            .eq("id", repo["id"] as string)
-            .eq("session_id", session.id);
-        }
-
-        return ok({
-          disconnected: removed,
-          removed_private_repositories: (privateRepos ?? []).length,
-        });
-      }),
+            return ok({
+              disconnected: Boolean(removal),
+              connected: Boolean(removal?.nextConnectionId),
+              login: active?.login ?? null,
+              accounts: accounts.map((account) => ({
+                id: account.id,
+                login: account.login,
+                active: account.isActive,
+              })),
+              removed_repositories: removal?.removedRepositories ?? 0,
+              removed_chats: removal?.removedChats ?? 0,
+            });
+          },
+        { requireGitHub: true, rateLimitProfile: "write" },
+      ),
     },
   },
 });

@@ -39,7 +39,7 @@ export const Route = createFileRoute("/api/v1/github/repositories")({
               oauth_configured: true,
             });
           },
-        { rateLimitPerMinute: 30 },
+        { requireGitHub: true, rateLimitPerMinute: 30 },
       ),
     },
   },

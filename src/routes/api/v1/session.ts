@@ -26,12 +26,17 @@ export const Route = createFileRoute("/api/v1/session")({
       GET: defineRoute(
         "/api/v1/session",
         ({ ok }) =>
-          async ({ session }) =>
-            ok({
+          async ({ session }) => {
+            const [{ isGitHubAuthenticated }] = await Promise.all([
+              import("@/server/core/session"),
+            ]);
+            return ok({
               id: session.id,
               is_anonymous: session.isAnonymous,
+              authenticated: isGitHubAuthenticated(session),
               github_login: session.githubLogin,
-            }),
+            });
+          },
         // A bootstrap must not itself be rate limited into failing, or the
         // page cannot recover. It creates no data.
         { rateLimitPerMinute: 120 },

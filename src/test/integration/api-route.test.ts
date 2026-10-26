@@ -20,12 +20,25 @@ import type { SessionRecord, SessionResult } from "@/server/core/session";
 
 const sessions: SessionRecord[] = [];
 let current: SessionRecord | null = null;
+let mintFreshSession = false;
+let minted = 0;
 
 vi.mock("@/server/core/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/core/session")>();
   return {
     ...actual,
     ensureSession: vi.fn(async (): Promise<SessionResult> => {
+      // A caller with no valid cookie is issued a brand-new session on every
+      // request. The rate limiter must not treat that new identity as a new
+      // budget, or dropping the cookie bypasses the limit.
+      if (mintFreshSession) {
+        minted += 1;
+        return {
+          session: { id: `fresh-${minted}`, isAnonymous: true, githubLogin: null },
+          setCookie: "repochat_session=signed-value",
+          cookies: ["repochat_session=signed-value"],
+        };
+      }
       // The test decides who is calling, so it can hold one identity across
       // several requests (shared bucket) or switch mid-test (separate buckets).
       const session = current ??
@@ -83,6 +96,8 @@ async function invoke(
 beforeEach(() => {
   sessions.length = 0;
   current = null;
+  mintFreshSession = false;
+  minted = 0;
 });
 
 afterEach(() => {
@@ -298,6 +313,25 @@ describe("rate limiting", () => {
     expect(statuses).toEqual([200, 200, 429, 429]);
   });
 
+  it("does not let a cookie-less caller mint a fresh bucket per request", async () => {
+    // `ensureSession` returns a new session id and a Set-Cookie on every call
+    // when no cookie is presented. Keying the bucket on that id would give the
+    // caller an unlimited number of fresh budgets simply by dropping cookies.
+    mintFreshSession = true;
+    const route = apiRoute("cookie-less", () => new Response("ok"), {
+      rateLimitPerMinute: 2,
+    });
+
+    const statuses: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const result = await invoke(route, request("/api/v1/cookie-less"));
+      statuses.push(result.status);
+    }
+
+    expect(minted).toBe(4);
+    expect(statuses).toEqual([200, 200, 429, 429]);
+  });
+
   it("keeps separate routes on separate budgets", async () => {
     sessions.push({ id: "shared", isAnonymous: true, githubLogin: null });
     const a = apiRoute("route-a", () => new Response("ok"), { rateLimitPerMinute: 1 });
@@ -467,6 +501,44 @@ describe("response headers", () => {
     );
     expect(headers.get("x-request-id")).not.toBe("short");
     expect(headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("GitHub authentication guard", () => {
+  it("rejects an anonymous session with 401 when requireGitHub is true", async () => {
+    current = { id: "anon", isAnonymous: true, githubLogin: null };
+    const route = apiRoute("protected", () => new Response("ok"), { requireGitHub: true });
+    const { status, body } = await invoke(route, request("/api/v1/protected"));
+    expect(status).toBe(401);
+    expect(JSON.parse(body).error.code).toBe("UNAUTHORIZED");
+  });
+
+  it("permits an authenticated GitHub session when requireGitHub is true", async () => {
+    current = { id: "user", isAnonymous: false, githubLogin: "octocat" };
+    const route = apiRoute("protected", () => new Response("ok"), { requireGitHub: true });
+    const { status, body } = await invoke(route, request("/api/v1/protected"));
+    expect(status).toBe(200);
+    expect(body).toBe("ok");
+  });
+
+  it("throws INTERNAL_ERROR when requireGitHub is combined with requiresSession: false", async () => {
+    const route = apiRoute("bad-combo", () => new Response("ok"), {
+      requireGitHub: true,
+      requiresSession: false,
+    });
+    const { status, body } = await invoke(route, request("/api/v1/bad-combo"));
+    expect(status).toBe(500);
+    expect(JSON.parse(body).error.code).toBe("INTERNAL_ERROR");
+  });
+
+  it("attaches cookies added by the handler to the response", async () => {
+    const route = apiRoute("cookie-setter", ({ cookies }) => {
+      cookies.push("custom_cookie=value123; Path=/; HttpOnly");
+      return new Response("ok");
+    });
+    const { headers } = await invoke(route, request("/api/v1/cookie-setter"));
+    expect(headers.get("set-cookie")).toContain("custom_cookie=value123");
   });
 });
 

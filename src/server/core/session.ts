@@ -1,10 +1,11 @@
 /**
- * Guest session identity.
+ * Session identity.
  *
- * Rule 6 allows the public demo to work without GitHub authorization, so every
- * visitor gets an anonymous session that owns their repositories and chats. The
- * identifier lives in an HTTP-only, SameSite=Lax, signed cookie - never in
- * local storage, never in a URL.
+ * GitHub sign-in is mandatory for every repository feature: an anonymous
+ * session exists only until the OAuth callback upgrades it, and a protected
+ * endpoint refuses it with 401. The visitor's identifier lives in an
+ * HTTP-only, SameSite=Lax, signed cookie - never in local storage, never in a
+ * URL.
  *
  * Mutating requests additionally require a custom `x-repochat-request` header
  * (see `assertSameOrigin` in http.ts); a cross-origin form post or image tag
@@ -27,10 +28,16 @@ export interface SessionRecord {
   githubLogin: string | null;
 }
 
+export function isGitHubAuthenticated(session: SessionRecord): boolean {
+  return !session.isAnonymous && Boolean(session.githubLogin);
+}
+
 interface SessionRow {
   id: string;
   is_anonymous: boolean;
   github_login: string | null;
+  github_user_id?: number | null;
+  revoked_at?: string | null;
   last_seen_at: string;
 }
 
@@ -86,14 +93,45 @@ export async function ensureSession(request: Request): Promise<SessionResult> {
     const payload = await verifySessionPayload<{ sid?: unknown; exp?: unknown }>(cookie).catch(
       () => undefined,
     );
-    const sid = payload?.["sid"];
-    const exp = payload?.["exp"];
-    if (typeof sid === "string" && typeof exp === "number" && exp * 1000 > Date.now()) {
-      const existing = await loadSession(sid);
-      if (existing) {
-        return { session: toRecord(existing), setCookie: undefined, cookies: [] };
-      }
+    if (!payload) {
+      throw new AppError("UNAUTHORIZED", {
+        message: "Session is invalid. Please sign in again.",
+        logReason: "session cookie signature or format invalid",
+      });
     }
+
+    const sid = payload["sid"];
+    const exp = payload["exp"];
+    if (typeof sid !== "string" || typeof exp !== "number") {
+      throw new AppError("UNAUTHORIZED", {
+        message: "Session is invalid. Please sign in again.",
+        logReason: "session cookie payload missing sid or exp",
+      });
+    }
+
+    if (exp * 1000 <= Date.now()) {
+      throw new AppError("UNAUTHORIZED", {
+        message: "Session has expired. Please sign in again.",
+        logReason: "session cookie expired",
+      });
+    }
+
+    const existing = await loadSession(sid);
+    if (!existing) {
+      throw new AppError("UNAUTHORIZED", {
+        message: "Session not found. Please sign in again.",
+        logReason: "session id not found in database",
+      });
+    }
+
+    if (existing.revoked_at) {
+      throw new AppError("UNAUTHORIZED", {
+        message: "Session has been revoked. Please sign in again.",
+        logReason: "session revoked",
+      });
+    }
+
+    return { session: toRecord(existing), setCookie: undefined, cookies: [] };
   }
 
   const session = await createSession();
@@ -134,7 +172,7 @@ export async function createSession(isAnonymous = true): Promise<SessionRecord> 
 async function loadSession(sessionId: string): Promise<SessionRow | undefined> {
   const { data, error } = await getDb()
     .from("app_sessions")
-    .select("id, is_anonymous, github_login, last_seen_at")
+    .select("id, is_anonymous, github_login, github_user_id, revoked_at, last_seen_at")
     .eq("id", sessionId)
     .maybeSingle();
   if (error) return undefined;
@@ -170,13 +208,50 @@ export async function linkGitHubIdentity(
   requireOk(
     await getDb()
       .from("app_sessions")
-      .update({ is_anonymous: false, github_login: githubLogin })
+      .update({ is_anonymous: false, github_login: githubLogin, github_user_id: githubUserId })
       .eq("id", sessionId)
       .select("id")
       .single(),
     "link github identity",
   );
-  void githubUserId;
+}
+
+/**
+ * Marks a session unusable ("log out").
+ *
+ * The row is kept, not deleted: every other table holds a foreign key to it,
+ * so deleting it would cascade-destroy the user's repositories, chats and
+ * messages. Revocation is additive (`revoked_at`) and `loadSession` refuses a
+ * revoked row, so the cookie a client still holds becomes inert.
+ */
+export async function revokeSession(sessionId: string): Promise<void> {
+  const { error } = await getDb()
+    .from("app_sessions")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("id", sessionId);
+  if (error) {
+    throw new AppError("INTERNAL_ERROR", { logReason: `revoke session failed: ${error.message}` });
+  }
+}
+
+/**
+ * The GitHub authentication boundary.
+ *
+ * Called by the request pipeline for every protected route. Anonymous sessions
+ * - including sessions created before any OAuth round trip, and sessions whose
+ * cookie could not be verified - are 401. State that means "session exists but
+ * carries no GitHub identity" and "no session exists at all" are deliberately
+ * the same response: a 401 tells the caller to sign in, and distinguishing the
+ * two would tell an attacker whether a session they had somehow stolen was
+ * recently upgraded.
+ */
+export function requireGitHubSession(session: SessionRecord): void {
+  if (!isGitHubAuthenticated(session)) {
+    throw new AppError("UNAUTHORIZED", {
+      message: "Sign in with GitHub to use this feature.",
+      logReason: "session is not GitHub-authenticated",
+    });
+  }
 }
 
 /**

@@ -62,6 +62,7 @@ const DOMAIN_MESSAGE: Record<string, string> = {
   MESSAGE_NOT_FOUND: "That message could not be found.",
   ACTION_NOT_SUPPORTED: "That action is not supported for this repository.",
   STREAM_INTERRUPTED: "The response was interrupted before it completed.",
+  ACCOUNT_SWITCH_REQUIRED: "This conversation belongs to a different GitHub account.",
 };
 
 /** Domain-level codes that do not map to a transport status directly. */
@@ -74,6 +75,7 @@ export const DOMAIN_CODE = {
   MESSAGE_NOT_FOUND: "MESSAGE_NOT_FOUND",
   ACTION_NOT_SUPPORTED: "ACTION_NOT_SUPPORTED",
   STREAM_INTERRUPTED: "STREAM_INTERRUPTED",
+  ACCOUNT_SWITCH_REQUIRED: "ACCOUNT_SWITCH_REQUIRED",
 } as const;
 
 export type DomainCode = (typeof DOMAIN_CODE)[keyof typeof DOMAIN_CODE];
@@ -130,6 +132,8 @@ function statusForDomainCode(code: DomainCode): number {
     case DOMAIN_CODE.ACTION_NOT_SUPPORTED:
       return 400;
     case DOMAIN_CODE.STREAM_INTERRUPTED:
+      return 409;
+    case DOMAIN_CODE.ACCOUNT_SWITCH_REQUIRED:
       return 409;
     default:
       return 400;

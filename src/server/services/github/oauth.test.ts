@@ -38,19 +38,19 @@ afterEach(() => {
 
 describe("normalizeReturnTo", () => {
   it("keeps a same-origin path", () => {
-    expect(normalizeReturnTo("/chat")).toBe("/chat");
-    expect(normalizeReturnTo("/chat?repo=1")).toBe("/chat?repo=1");
+    expect(normalizeReturnTo("/app")).toBe("/app");
+    expect(normalizeReturnTo("/app/chat/abc?x=1")).toBe("/app/chat/abc?x=1");
   });
 
   it.each([
     ["an absolute URL", "https://evil.example/steal"],
     ["a protocol-relative URL", "//evil.example"],
     ["a backslash path", "/\\evil.example"],
-    ["a bare word", "chat"],
+    ["a bare word", "app"],
     ["undefined", undefined],
     ["null", null],
-  ])("falls back to /chat for %s", (_label, input) => {
-    expect(normalizeReturnTo(input)).toBe("/chat");
+  ])("falls back to /app for %s", (_label, input) => {
+    expect(normalizeReturnTo(input)).toBe("/app");
   });
 });
 
@@ -63,7 +63,7 @@ describe("buildAuthorizeRedirect", () => {
 
   it("builds an authorize URL with a state and the registered callback", async () => {
     withGitHubConfig();
-    const { url } = await buildAuthorizeRedirect(
+    const { url, state, expiresAt } = await buildAuthorizeRedirect(
       new URL("http://localhost:8080/api/v1/github/connect"),
       sign,
     );
@@ -75,6 +75,8 @@ describe("buildAuthorizeRedirect", () => {
       "http://localhost:8080/api/v1/github/callback",
     );
     expect(parsed.searchParams.get("state")).toBeTruthy();
+    expect(state).toBe(parsed.searchParams.get("state"));
+    expect(expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000));
     expect(parsed.searchParams.get("scope")).toBe("repo");
   });
 
@@ -88,12 +90,70 @@ describe("buildAuthorizeRedirect", () => {
     expect(stateOf(first.url)).not.toBe(stateOf(second.url));
   });
 
+  it("forces the GitHub account picker when adding another account", async () => {
+    withGitHubConfig();
+    const { url } = await buildAuthorizeRedirect(
+      new URL("http://localhost:8080/api/v1/github/connect"),
+      sign,
+      "/app",
+      { forceAccountChoice: true },
+    );
+    expect(new URL(url).searchParams.get("prompt")).toBe("select_account");
+
+    const plain = await buildAuthorizeRedirect(
+      new URL("http://localhost:8080/api/v1/github/connect"),
+      sign,
+    );
+    expect(new URL(plain.url).searchParams.get("prompt")).toBeNull();
+  });
+
   it("honours the callback origin of the actual request", async () => {
     withGitHubConfig();
     const { url } = await buildAuthorizeRedirect(new URL("https://app.example.com/x"), sign);
     expect(new URL(url).searchParams.get("redirect_uri")).toBe(
       "https://app.example.com/api/v1/github/callback",
     );
+  });
+
+  it("reads PKCE from runtime bindings, not process.env", async () => {
+    // Cloudflare Workers receive secrets as injected bindings; `process.env` is
+    // absent there. A truthy runtime binding must therefore be enough.
+    const previous = process.env["GITHUB_USE_PKCE"];
+    delete process.env["GITHUB_USE_PKCE"];
+    try {
+      setRuntimeEnv({
+        GITHUB_CLIENT_ID: "client-id",
+        GITHUB_CLIENT_SECRET: "client-secret",
+        GITHUB_USE_PKCE: "true",
+      });
+      resetEnvCache();
+
+      let captured: OAuthStatePayload | undefined;
+      const { url } = await buildAuthorizeRedirect(
+        new URL("http://localhost:8080/api/v1/github/connect"),
+        async (payload) => {
+          captured = payload;
+          return "signed";
+        },
+      );
+
+      const parsed = new URL(url);
+      expect(parsed.searchParams.get("code_challenge")).toBeTruthy();
+      expect(parsed.searchParams.get("code_challenge_method")).toBe("plain");
+      expect(captured?.verifier).toBe(parsed.searchParams.get("code_challenge"));
+    } finally {
+      if (previous === undefined) delete process.env["GITHUB_USE_PKCE"];
+      else process.env["GITHUB_USE_PKCE"] = previous;
+    }
+  });
+
+  it("leaves PKCE off by default", async () => {
+    withGitHubConfig();
+    const { url } = await buildAuthorizeRedirect(
+      new URL("http://localhost:8080/api/v1/github/connect"),
+      sign,
+    );
+    expect(new URL(url).searchParams.get("code_challenge")).toBeNull();
   });
 
   it("stores only a same-origin return path in the state", async () => {
@@ -108,7 +168,7 @@ describe("buildAuthorizeRedirect", () => {
       "https://evil.example",
     );
 
-    expect(captured?.returnTo).toBe("/chat");
+    expect(captured?.returnTo).toBe("/app");
   });
 });
 

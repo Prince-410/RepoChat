@@ -56,7 +56,10 @@ export function requestedScopes(): string {
 }
 
 function pkceEnabled(): boolean {
-  return getServerEnv().GITHUB_CLIENT_ID !== undefined && process.env["GITHUB_USE_PKCE"] === "true";
+  const env = getServerEnv();
+  // Read through the validated environment, not `process.env`: runtime
+  // bindings on Cloudflare Workers never appear there.
+  return Boolean(env.GITHUB_CLIENT_ID) && env.GITHUB_USE_PKCE;
 }
 
 function randomPkceVerifier(): string {
@@ -74,17 +77,28 @@ function pkceChallenge(verifier: string): string {
 
 /** Only same-origin, absolute-path return targets are honoured. */
 export function normalizeReturnTo(candidate: string | null | undefined): string {
-  if (!candidate) return "/chat";
-  if (!candidate.startsWith("/")) return "/chat";
+  if (!candidate) return "/app";
+  if (!candidate.startsWith("/")) return "/app";
   // `//evil.com` is protocol-relative and would leave the origin.
-  if (candidate.startsWith("//")) return "/chat";
-  if (candidate.includes("\\")) return "/chat";
+  if (candidate.startsWith("//")) return "/app";
+  if (candidate.includes("\\")) return "/app";
   return candidate;
 }
 
 export interface AuthorizeRedirect {
   url: string;
   cookieValue: string;
+  /** Raw nonce for server-side persistence only; never return this to the browser API. */
+  state: string;
+  expiresAt: number;
+}
+
+export interface AuthorizeOptions {
+  /**
+   * Force GitHub's account picker. Used when the session already has an
+   * account, so "Add another account" cannot silently reconnect the current one.
+   */
+  forceAccountChoice?: boolean;
 }
 
 /**
@@ -95,6 +109,7 @@ export async function buildAuthorizeRedirect(
   requestUrl: URL,
   signState: (payload: OAuthStatePayload) => Promise<string>,
   returnTo?: string | null,
+  options: AuthorizeOptions = {},
 ): Promise<AuthorizeRedirect> {
   const env = getServerEnv();
   if (!env.GITHUB_CLIENT_ID) {
@@ -121,6 +136,7 @@ export async function buildAuthorizeRedirect(
 
   const scope = requestedScopes();
   if (scope) params.set("scope", scope);
+  if (options.forceAccountChoice) params.set("prompt", "select_account");
 
   if (pkceEnabled()) {
     const verifier = randomPkceVerifier();
@@ -132,6 +148,8 @@ export async function buildAuthorizeRedirect(
   return {
     url: `${AUTHORIZE_URL}?${params.toString()}`,
     cookieValue: await signState(payload),
+    state,
+    expiresAt: payload.exp,
   };
 }
 

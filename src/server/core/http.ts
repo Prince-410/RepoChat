@@ -19,7 +19,12 @@ import { randomUuid } from "./crypto";
 import { AppError, errorResponse, jsonResponse } from "./errors";
 import { logger } from "./logger";
 import { clientAddress, consumeRateLimit } from "./rate-limit";
-import { ensureSession, type SessionRecord } from "./session";
+import {
+  clearedSessionCookie,
+  ensureSession,
+  requireGitHubSession,
+  type SessionRecord,
+} from "./session";
 
 export const MAX_BODY_BYTES = 1_000_000;
 export const CSRF_HEADER = "x-repochat-request";
@@ -49,6 +54,16 @@ export interface ApiRouteOptions {
   rateLimitProfile?: RateLimitProfile | undefined;
   /** Set false for endpoints that must work before a session exists. */
   requiresSession?: boolean;
+  /**
+   * Requires that the caller's session carries a GitHub identity.
+   *
+   * GitHub OAuth sign-in is mandatory for every repository feature: a request
+   * from a session that was never upgraded - including a brand-new anonymous
+   * session minted for a caller with no cookie - is refused with 401 before the
+   * handler runs. Every route that touches repositories, indexing, chats,
+   * answers, code content or the caller's connected GitHub account sets this.
+   */
+  requireGitHub?: boolean;
   /**
    * Skip the same-origin assertion.
    *
@@ -305,15 +320,37 @@ export function apiRoute<Params>(
     try {
       if (!SAFE_METHODS.has(method) && options.skipCsrf !== true) assertSameOrigin(request);
 
+      // A route that demands GitHub authentication has no callers without a
+      // session, so the combination is a programming error rather than a
+      // runtime condition.
+      if (options.requireGitHub && options.requiresSession === false) {
+        throw new AppError("INTERNAL_ERROR", {
+          logReason: "requireGitHub cannot be combined with requiresSession: false",
+        });
+      }
+
       sessionResult = options.requiresSession === false ? undefined : await ensureSession(request);
+
+      if (options.requireGitHub && sessionResult) {
+        requireGitHubSession(sessionResult.session);
+      }
 
       // Rate limiting applies whether or not there is a session. Keying only on
       // the session would leave `requiresSession: false` endpoints - the
       // webhook, health - with no limit at all, since nothing identifies them.
+      //
+      // A session just minted for a caller that sent no valid cookie must not
+      // become the bucket key: every cookie-less request would otherwise get a
+      // brand-new session id and therefore a brand-new budget, which is a
+      // trivial way to bypass the limit. Such requests share one bucket per
+      // address until the client starts sending its cookie back.
+      const sessionKey = sessionResult
+        ? sessionResult.setCookie
+          ? "new-session"
+          : sessionResult.session.id
+        : "anonymous";
       const limit = resolveRateLimit(options);
-      const bucket = `${routeKey}:${method}:${clientAddress(request)}:${
-        sessionResult?.session.id ?? "anonymous"
-      }`;
+      const bucket = `${routeKey}:${method}:${clientAddress(request)}:${sessionKey}`;
       const verdict = await consumeRateLimit(bucket, limit);
       if (!verdict.allowed) {
         throw new AppError("RATE_LIMITED", {
@@ -322,16 +359,18 @@ export function apiRoute<Params>(
         });
       }
 
+      const contextCookies = [...(sessionResult?.cookies ?? [])];
+
       const response = await handler({
         request,
         url: new URL(request.url),
         params,
         requestId,
         session: sessionResult?.session ?? { id: "", isAnonymous: true, githubLogin: null },
-        cookies: sessionResult?.cookies ?? [],
+        cookies: contextCookies,
       });
 
-      const withCookies = attachCookies(response, sessionResult?.cookies ?? []);
+      const withCookies = attachCookies(response, contextCookies);
       logger.info("request.completed", {
         ...logContext,
         status: withCookies.status,
@@ -350,7 +389,12 @@ export function apiRoute<Params>(
         ...(sessionResult ? { sessionId: sessionResult.session.id } : {}),
         ...(error instanceof Error && !(error instanceof AppError) ? { error } : {}),
       });
-      return applyStandardHeaders(applyCors(errorResponse(appError, requestId), origin), requestId);
+      const isBadSession =
+        appError.code === "UNAUTHORIZED" && appError.logReason?.includes("session");
+      const errResponse = isBadSession
+        ? attachCookies(errorResponse(appError, requestId), [clearedSessionCookie()])
+        : errorResponse(appError, requestId);
+      return applyStandardHeaders(applyCors(errResponse, origin), requestId);
     }
   };
 }

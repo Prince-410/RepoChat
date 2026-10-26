@@ -64,7 +64,7 @@ export const Route = createFileRoute("/api/v1/github/callback")({
           new Response(null, {
             status: 302,
             headers: {
-              location: `/chat?github=error&reason=${encodeURIComponent(reason)}&message=${encodeURIComponent(message)}`,
+              location: `/app?github=error&reason=${encodeURIComponent(reason)}&message=${encodeURIComponent(message)}`,
               "set-cookie": clearStateCookie,
               "cache-control": "no-store",
             },
@@ -90,6 +90,20 @@ export const Route = createFileRoute("/api/v1/github/callback")({
             (value) => verifySessionPayload<OAuthStatePayload>(value),
           );
 
+          // A signed cookie proves this browser initiated an OAuth flow; the
+          // database ledger proves this particular state has not already been
+          // used. Consume it before exchanging the provider code so a replay
+          // cannot attach an authorization response twice.
+          const { consumeOAuthState } =
+            await import("@/server/services/github/oauth-state-service");
+          const consumed = await consumeOAuthState(session.id, state.state);
+          if (!consumed) {
+            throw new AppError("GITHUB_AUTH_FAILED", {
+              message: "This sign-in link has expired. Please try connecting GitHub again.",
+              logReason: "OAuth state was missing, expired, bound to another session, or replayed",
+            });
+          }
+
           const code = url.searchParams.get("code");
           if (!code) {
             throw new AppError("GITHUB_AUTH_FAILED", {
@@ -107,10 +121,12 @@ export const Route = createFileRoute("/api/v1/github/callback")({
           // 4. Encrypt before it reaches the database.
           await upsertConnection(session.id, identity, token.accessToken, token.scopes);
 
+          const returnTo = oauth.normalizeReturnTo(state.returnTo);
+          const separator = returnTo.includes("?") ? "&" : "?";
           return new Response(null, {
             status: 302,
             headers: {
-              location: oauth.normalizeReturnTo(state.returnTo),
+              location: `${returnTo}${separator}github=connected`,
               "set-cookie": clearStateCookie,
               "cache-control": "no-store",
             },
