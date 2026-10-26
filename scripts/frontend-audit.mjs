@@ -39,7 +39,7 @@ let currentStep = "startup";
  * slow, and failing the run on that would train everyone to ignore the exit
  * code. `--strict` promotes observations to defects for when that is the point.
  */
-const observations = new Set(["api.slow", "ui.slow"]);
+const observations = new Set(["api.slow", "ui.slow", "auth.required"]);
 
 const strict = process.argv.includes("--strict");
 
@@ -60,6 +60,25 @@ const browser = await chromium.launch({
 });
 
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+
+// GitHub OAuth cannot be automated here (it needs a real account and a second
+// factor). Supply a session cookie from a browser you signed in with and the
+// whole workspace walkthrough runs; without it the audit stops at the
+// authorization wall and says so instead of failing against a disabled composer.
+const sessionCookie = process.env.E2E_SESSION_COOKIE?.trim();
+if (sessionCookie) {
+  await context.addCookies([
+    {
+      name: "repochat_session",
+      value: sessionCookie,
+      domain: new URL(BASE).hostname,
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+}
+
 const page = await context.newPage();
 
 page.on("console", (msg) => {
@@ -135,13 +154,30 @@ await step("load /", async () => {
 
 await step("navigate to the chat workspace", async () => {
   // Prefer a real link the user would click over a synthetic navigation.
-  const link = page.locator('a[href="/chat"]').first();
+  const link = page.locator('a[href="/app"]').first();
   if (await link.count()) {
     await link.click();
   } else {
-    await page.goto(`${BASE}/chat`, { waitUntil: "networkidle" });
+    await page.goto(`${BASE}/app`, { waitUntil: "networkidle" });
   }
   await page.waitForSelector("#ask", { timeout: 30000 });
+});
+
+let authBlocked = false;
+await step("GitHub authorization", async () => {
+  const response = await page.request.get(`${BASE}/api/v1/github/status`);
+  const status = await response.json().catch(() => null);
+  if (!status?.connected) {
+    authBlocked = true;
+    record(
+      "auth.required",
+      "GitHub OAuth is required before a repository can be indexed. " +
+        "Set E2E_SESSION_COOKIE from a signed-in browser to run the workspace checks.",
+    );
+    console.log("        stopped at the authorization wall (expected without a session)");
+  } else {
+    console.log(`        authenticated as ${status.login ?? "unknown account"}`);
+  }
 });
 
 /**
@@ -176,282 +212,284 @@ async function waitForComposer(ms = 300000) {
 
 const box = page.locator("#ask");
 
-await step("composer becomes usable", async () => {
-  // A newly registered repository is indexed automatically before questions are
-  // allowed, so readiness legitimately waits on the index job rather than on a
-  // network round trip.
-  const { ready, ms } = await waitForComposer();
-  console.log(`        ready=${ready} after ${(ms / 1000).toFixed(1)}s`);
-  if (!ready) {
-    record(
-      "ui.broken",
-      `The composer was still disabled after ${(ms / 1000).toFixed(1)}s - the repository never became usable`,
-    );
-    return;
-  }
-  if (ms > 30000) {
-    record("ui.slow", `It took ${(ms / 1000).toFixed(1)}s before questions could be asked`);
-  }
-});
+if (!authBlocked) {
+  await step("composer becomes usable", async () => {
+    // A newly registered repository is indexed automatically before questions are
+    // allowed, so readiness legitimately waits on the index job rather than on a
+    // network round trip.
+    const { ready, ms } = await waitForComposer();
+    console.log(`        ready=${ready} after ${(ms / 1000).toFixed(1)}s`);
+    if (!ready) {
+      record(
+        "ui.broken",
+        `The composer was still disabled after ${(ms / 1000).toFixed(1)}s - the repository never became usable`,
+      );
+      return;
+    }
+    if (ms > 30000) {
+      record("ui.slow", `It took ${(ms / 1000).toFixed(1)}s before questions could be asked`);
+    }
+  });
 
-await step("an unindexed repository says why it cannot answer", async () => {
-  // The composer is gated on the index, so the reason has to be visible rather
-  // than inferred from a greyed-out button.
-  await page.reload({ waitUntil: "networkidle" });
-  await page.waitForSelector("#ask", { timeout: 30000 });
+  await step("an unindexed repository says why it cannot answer", async () => {
+    // The composer is gated on the index, so the reason has to be visible rather
+    // than inferred from a greyed-out button.
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector("#ask", { timeout: 30000 });
 
-  const hint =
-    (await page
-      .locator("form p.text-\\[11px\\]")
-      .first()
-      .innerText()
-      .catch(() => "")) ?? "";
-  const send = page.getByLabel("Send question");
-  if ((await send.count()) > 0 && (await send.isDisabled().catch(() => true))) {
-    if (!hint.trim()) {
-      record("ui.broken", "The composer is disabled with no explanation shown to the user");
+    const hint =
+      (await page
+        .locator("form p.text-\\[11px\\]")
+        .first()
+        .innerText()
+        .catch(() => "")) ?? "";
+    const send = page.getByLabel("Send question");
+    if ((await send.count()) > 0 && (await send.isDisabled().catch(() => true))) {
+      if (!hint.trim()) {
+        record("ui.broken", "The composer is disabled with no explanation shown to the user");
+      } else {
+        console.log(`        disabled with: ${JSON.stringify(hint.trim().slice(0, 90))}`);
+      }
     } else {
-      console.log(`        disabled with: ${JSON.stringify(hint.trim().slice(0, 90))}`);
+      console.log("        composer is enabled, so nothing to explain");
     }
-  } else {
-    console.log("        composer is enabled, so nothing to explain");
-  }
-  await waitForComposer();
-});
+    await waitForComposer();
+  });
 
-await step("repository picker populated", async () => {
-  const trigger = page.getByLabel("Selected repository");
-  const has = await trigger.count();
-  const demoButton = page.getByRole("button", { name: /Try a demo repo/i });
-  if (has === 0 && (await demoButton.count()) === 0) {
-    record("ui.missing", "Neither a repository picker nor the demo button is present");
-  }
-});
-
-await step("repository panel loaded", async () => {
-  const aside = page.locator('aside[aria-label="Repository"]');
-  if ((await aside.count()) === 0) {
-    record("ui.missing", "The repository panel aside is not in the DOM");
-    return;
-  }
-  const text = (await aside.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-  console.log(`        panel: ${JSON.stringify(text.slice(0, 110))}`);
-});
-
-await step("sidebar chat list rendered", async () => {
-  const sidebar = page.locator('aside[aria-label="Chats"]');
-  if ((await sidebar.count()) === 0) {
-    record("ui.missing", "The chats sidebar is not in the DOM");
-  }
-});
-
-await step("every sidebar nav link goes somewhere real", async () => {
-  const links = await page
-    .locator('nav[aria-label="Main"] a')
-    .evaluateAll((els) =>
-      els.map((el) => ({ text: el.textContent?.trim() ?? "", href: el.getAttribute("href") })),
-    );
-  const distinct = new Set(links.map((l) => l.href));
-  if (distinct.size < links.length) {
-    record(
-      "ui.dead-nav",
-      `${links.length} nav items point at only ${distinct.size} destination(s): ` +
-        links.map((l) => `${l.text}->${l.href}`).join(", "),
-    );
-  }
-  for (const link of links) {
-    const res = await page.request.get(`${BASE}${link.href}`).catch(() => null);
-    if (res && res.status() >= 400) {
-      record("ui.dead-nav", `${link.text} -> ${link.href} returned ${res.status()}`);
+  await step("repository picker populated", async () => {
+    const trigger = page.getByLabel("Selected repository");
+    const has = await trigger.count();
+    const demoButton = page.getByRole("button", { name: /Try a demo repo/i });
+    if (has === 0 && (await demoButton.count()) === 0) {
+      record("ui.missing", "Neither a repository picker nor the demo button is present");
     }
-  }
-});
+  });
 
-await step("quick action buttons are wired", async () => {
-  const buttons = page.locator('aside[aria-label="Repository"] button');
-  const count = await buttons.count();
-  console.log(`        ${count} button(s) in the repository panel`);
-});
+  await step("repository panel loaded", async () => {
+    const aside = page.locator('aside[aria-label="Repository"]');
+    if ((await aside.count()) === 0) {
+      record("ui.missing", "The repository panel aside is not in the DOM");
+      return;
+    }
+    const text = (await aside.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+    console.log(`        panel: ${JSON.stringify(text.slice(0, 110))}`);
+  });
 
-await step("ask a question end to end", async () => {
-  await box.fill("What does this repository do?");
-  const send = page.getByLabel("Send question");
-  if (await send.isDisabled().catch(() => true)) {
-    record("ui.broken", "The send button stayed disabled after typing a question");
-    return;
-  }
+  await step("sidebar chat list rendered", async () => {
+    const sidebar = page.locator('aside[aria-label="Chats"]');
+    if ((await sidebar.count()) === 0) {
+      record("ui.missing", "The chats sidebar is not in the DOM");
+    }
+  });
 
-  const began = Date.now();
-  await send.click();
+  await step("every sidebar nav link goes somewhere real", async () => {
+    const links = await page
+      .locator('nav[aria-label="Main"] a')
+      .evaluateAll((els) =>
+        els.map((el) => ({ text: el.textContent?.trim() ?? "", href: el.getAttribute("href") })),
+      );
+    const distinct = new Set(links.map((l) => l.href));
+    if (distinct.size < links.length) {
+      record(
+        "ui.dead-nav",
+        `${links.length} nav items point at only ${distinct.size} destination(s): ` +
+          links.map((l) => `${l.text}->${l.href}`).join(", "),
+      );
+    }
+    for (const link of links) {
+      const res = await page.request.get(`${BASE}${link.href}`).catch(() => null);
+      if (res && res.status() >= 400) {
+        record("ui.dead-nav", `${link.text} -> ${link.href} returned ${res.status()}`);
+      }
+    }
+  });
 
-  const stop = page.getByLabel("Stop generating");
-  const started = await stop
-    .waitFor({ state: "visible", timeout: 15000 })
-    .then(() => true)
-    .catch(() => false);
-  if (!started) record("ui.broken", "Nothing indicated that sending had started");
+  await step("quick action buttons are wired", async () => {
+    const buttons = page.locator('aside[aria-label="Repository"] button');
+    const count = await buttons.count();
+    console.log(`        ${count} button(s) in the repository panel`);
+  });
 
-  // The assistant article renders immediately as a streaming placeholder, so its
-  // presence proves nothing. Completion is the composer returning to
-  // "Send question", which is the only signal that the stream finished.
-  const finished = await stop
-    .waitFor({ state: "detached", timeout: 180000 })
-    .then(() => true)
-    .catch(() => false);
-  if (!finished) {
-    record(
-      "ui.broken",
-      "The stream never finished - the composer is still stuck on 'Stop generating'",
-    );
-    return;
-  }
-  console.log(`        stream finished in ${((Date.now() - began) / 1000).toFixed(1)}s`);
+  await step("ask a question end to end", async () => {
+    await box.fill("What does this repository do?");
+    const send = page.getByLabel("Send question");
+    if (await send.isDisabled().catch(() => true)) {
+      record("ui.broken", "The send button stayed disabled after typing a question");
+      return;
+    }
 
-  const article = page.locator('article[aria-label="Assistant answer"]').last();
-  const text = (await article.innerText()).replace(/\s+/g, " ").trim();
-  console.log(`        answer: ${JSON.stringify(text.slice(0, 180))}`);
+    const began = Date.now();
+    await send.click();
 
-  if (/Reading the source|Searching the indexed code/i.test(text)) {
-    record(
-      "ui.broken",
-      "The answer is still showing the streaming placeholder after the stream ended",
-    );
-  }
+    const stop = page.getByLabel("Stop generating");
+    const started = await stop
+      .waitFor({ state: "visible", timeout: 15000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!started) record("ui.broken", "Nothing indicated that sending had started");
 
-  const citations = await page
-    .locator("article button")
-    .filter({ hasText: /\.(py|ts|js|md|json|txt|yaml|yml|toml|cfg|ini|html|css)\b/i })
-    .count();
-  console.log(`        citation buttons: ${citations}`);
-  if (citations === 0) {
-    record("ui.broken", "The answer rendered with no clickable citations");
-  } else {
-    // A citation must open the cited code, and offer a link pinned to the exact
-    // commit - that link is the product's core claim.
-    await page
+    // The assistant article renders immediately as a streaming placeholder, so its
+    // presence proves nothing. Completion is the composer returning to
+    // "Send question", which is the only signal that the stream finished.
+    const finished = await stop
+      .waitFor({ state: "detached", timeout: 180000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!finished) {
+      record(
+        "ui.broken",
+        "The stream never finished - the composer is still stuck on 'Stop generating'",
+      );
+      return;
+    }
+    console.log(`        stream finished in ${((Date.now() - began) / 1000).toFixed(1)}s`);
+
+    const article = page.locator('article[aria-label="Assistant answer"]').last();
+    const text = (await article.innerText()).replace(/\s+/g, " ").trim();
+    console.log(`        answer: ${JSON.stringify(text.slice(0, 180))}`);
+
+    if (/Reading the source|Searching the indexed code/i.test(text)) {
+      record(
+        "ui.broken",
+        "The answer is still showing the streaming placeholder after the stream ended",
+      );
+    }
+
+    const citations = await page
       .locator("article button")
       .filter({ hasText: /\.(py|ts|js|md|json|txt|yaml|yml|toml|cfg|ini|html|css)\b/i })
-      .first()
-      .click();
-    await page.waitForTimeout(1200);
-
-    const dialog = page.locator('[role="dialog"]');
-    if ((await dialog.count()) === 0) {
-      record("ui.broken", "Clicking a citation did not open the cited source");
+      .count();
+    console.log(`        citation buttons: ${citations}`);
+    if (citations === 0) {
+      record("ui.broken", "The answer rendered with no clickable citations");
     } else {
-      const text = (await dialog.innerText()).replace(/\s+/g, " ").trim();
-      console.log(`        citation dialog: ${JSON.stringify(text.slice(0, 130))}`);
-      const githubLink = dialog.locator('a[href*="github.com"]');
-      if ((await githubLink.count()) === 0) {
-        record("ui.broken", "The citation dialog has no link back to GitHub");
+      // A citation must open the cited code, and offer a link pinned to the exact
+      // commit - that link is the product's core claim.
+      await page
+        .locator("article button")
+        .filter({ hasText: /\.(py|ts|js|md|json|txt|yaml|yml|toml|cfg|ini|html|css)\b/i })
+        .first()
+        .click();
+      await page.waitForTimeout(1200);
+
+      const dialog = page.locator('[role="dialog"]');
+      if ((await dialog.count()) === 0) {
+        record("ui.broken", "Clicking a citation did not open the cited source");
       } else {
-        const href = await githubLink.first().getAttribute("href");
-        // Pinned to a commit and a line range, not to a moving branch.
-        if (!/\/blob\/[0-9a-f]{7,40}\//.test(href ?? "") || !/#L\d+-L\d+/.test(href ?? "")) {
-          record(
-            "ui.broken",
-            `The GitHub citation link is not pinned to a commit and lines: ${href}`,
-          );
+        const text = (await dialog.innerText()).replace(/\s+/g, " ").trim();
+        console.log(`        citation dialog: ${JSON.stringify(text.slice(0, 130))}`);
+        const githubLink = dialog.locator('a[href*="github.com"]');
+        if ((await githubLink.count()) === 0) {
+          record("ui.broken", "The citation dialog has no link back to GitHub");
         } else {
-          console.log(`        citation link: ${href}`);
+          const href = await githubLink.first().getAttribute("href");
+          // Pinned to a commit and a line range, not to a moving branch.
+          if (!/\/blob\/[0-9a-f]{7,40}\//.test(href ?? "") || !/#L\d+-L\d+/.test(href ?? "")) {
+            record(
+              "ui.broken",
+              `The GitHub citation link is not pinned to a commit and lines: ${href}`,
+            );
+          } else {
+            console.log(`        citation link: ${href}`);
+          }
         }
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(600);
       }
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(600);
     }
-  }
-});
+  });
 
-await step("no stuck spinner after the answer", async () => {
-  const stillBusy = await page.getByLabel("Stop generating").count();
-  if (stillBusy > 0) {
-    record("ui.broken", "The composer still shows 'Stop generating' after the answer completed");
-  }
-  const sendVisible = await page.getByLabel("Send question").count();
-  if (sendVisible === 0) {
-    record("ui.broken", "The send button never came back after the answer completed");
-  }
-});
-
-await step("chat history lists the conversation", async () => {
-  const sidebar = page.locator('aside[aria-label="Chats"]');
-  if ((await sidebar.count()) === 0) return;
-  const text = (await sidebar.innerText()).replace(/\s+/g, " ").trim();
-  console.log(`        sidebar: ${JSON.stringify(text.slice(0, 130))}`);
-  if (/No chats yet/.test(text)) {
-    record("ui.broken", "The sidebar still says 'No chats yet' after a conversation");
-  }
-});
-
-await step("reload keeps the conversation", async () => {
-  // The conversation must survive a reload, and must come back on its own.
-  // Clicking a chat in the sidebar and hoping is not persistence.
-  await page.reload({ waitUntil: "networkidle" });
-  await page.waitForSelector("#ask", { timeout: 30000 });
-  const { ready } = await waitForComposer();
-  if (!ready) {
-    record("ui.broken", "The composer was never usable after a reload");
-    return;
-  }
-  await page.waitForTimeout(1500);
-
-  const direct = await page.locator('article[aria-label="Assistant answer"]').count();
-  const sidebarText = (await page.locator('aside[aria-label="Chats"]').innerText())
-    .replace(/\s+/g, " ")
-    .trim();
-  console.log(`        messages on screen after reload: ${direct}`);
-  console.log(`        sidebar: ${JSON.stringify(sidebarText.slice(0, 120))}`);
-
-  if (/No chats yet/.test(sidebarText)) {
-    record(
-      "ui.broken",
-      "After a reload the sidebar says 'No chats yet' - history did not come back",
-    );
-  }
-
-  // Reopening a chat from the sidebar is the other half of persistence. Scoped
-  // to the chat list specifically - a loose selector in this sidebar picks up the
-  // "Try asking" suggestion buttons, which send a new question instead.
-  const firstChat = page
-    .locator('aside[aria-label="Chats"] ul[aria-label="Chat history"] li button')
-    .first();
-  if ((await firstChat.count()) > 0) {
-    const label = (await firstChat.innerText()).replace(/\s+/g, " ").trim();
-    await firstChat.click();
-    await page.waitForTimeout(3000);
-    const opened = await page.locator('article[aria-label="Assistant answer"]').count();
-    const questions = await page.getByText("You asked:", { exact: false }).count();
-    console.log(
-      `        clicked chat ${JSON.stringify(label.slice(0, 40))}: ${opened} answer(s) reopened`,
-    );
-    if (opened === 0) {
-      record("ui.broken", "Clicking a chat in the sidebar opened an empty conversation");
+  await step("no stuck spinner after the answer", async () => {
+    const stillBusy = await page.getByLabel("Stop generating").count();
+    if (stillBusy > 0) {
+      record("ui.broken", "The composer still shows 'Stop generating' after the answer completed");
     }
-  } else {
-    record("ui.broken", "The chat history list could not be found in the sidebar");
-  }
-});
+    const sendVisible = await page.getByLabel("Send question").count();
+    if (sendVisible === 0) {
+      record("ui.broken", "The send button never came back after the answer completed");
+    }
+  });
 
-await step("mobile viewport renders", async () => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(800);
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
-  if (overflow > 4) {
-    record("ui.overflow", `Horizontal overflow of ${overflow}px at 390px wide`);
-  }
-  const navBtn = page.getByLabel("Open navigation");
-  if ((await navBtn.count()) === 0) {
-    record("ui.missing", "No mobile navigation button at 390px wide");
-  } else {
-    await navBtn.click();
-    await page.waitForTimeout(700);
-    const sheet = await page.locator('[role="dialog"]').count();
-    if (sheet === 0) record("ui.broken", "The mobile navigation sheet did not open");
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-});
+  await step("chat history lists the conversation", async () => {
+    const sidebar = page.locator('aside[aria-label="Chats"]');
+    if ((await sidebar.count()) === 0) return;
+    const text = (await sidebar.innerText()).replace(/\s+/g, " ").trim();
+    console.log(`        sidebar: ${JSON.stringify(text.slice(0, 130))}`);
+    if (/No chats yet/.test(text)) {
+      record("ui.broken", "The sidebar still says 'No chats yet' after a conversation");
+    }
+  });
+
+  await step("reload keeps the conversation", async () => {
+    // The conversation must survive a reload, and must come back on its own.
+    // Clicking a chat in the sidebar and hoping is not persistence.
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector("#ask", { timeout: 30000 });
+    const { ready } = await waitForComposer();
+    if (!ready) {
+      record("ui.broken", "The composer was never usable after a reload");
+      return;
+    }
+    await page.waitForTimeout(1500);
+
+    const direct = await page.locator('article[aria-label="Assistant answer"]').count();
+    const sidebarText = (await page.locator('aside[aria-label="Chats"]').innerText())
+      .replace(/\s+/g, " ")
+      .trim();
+    console.log(`        messages on screen after reload: ${direct}`);
+    console.log(`        sidebar: ${JSON.stringify(sidebarText.slice(0, 120))}`);
+
+    if (/No chats yet/.test(sidebarText)) {
+      record(
+        "ui.broken",
+        "After a reload the sidebar says 'No chats yet' - history did not come back",
+      );
+    }
+
+    // Reopening a chat from the sidebar is the other half of persistence. Scoped
+    // to the chat list specifically - a loose selector in this sidebar picks up the
+    // "Try asking" suggestion buttons, which send a new question instead.
+    const firstChat = page
+      .locator('aside[aria-label="Chats"] ul[aria-label="Chat history"] li button')
+      .first();
+    if ((await firstChat.count()) > 0) {
+      const label = (await firstChat.innerText()).replace(/\s+/g, " ").trim();
+      await firstChat.click();
+      await page.waitForTimeout(3000);
+      const opened = await page.locator('article[aria-label="Assistant answer"]').count();
+      const questions = await page.getByText("You asked:", { exact: false }).count();
+      console.log(
+        `        clicked chat ${JSON.stringify(label.slice(0, 40))}: ${opened} answer(s) reopened`,
+      );
+      if (opened === 0) {
+        record("ui.broken", "Clicking a chat in the sidebar opened an empty conversation");
+      }
+    } else {
+      record("ui.broken", "The chat history list could not be found in the sidebar");
+    }
+  });
+
+  await step("mobile viewport renders", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(800);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    if (overflow > 4) {
+      record("ui.overflow", `Horizontal overflow of ${overflow}px at 390px wide`);
+    }
+    const navBtn = page.getByLabel("Open navigation");
+    if ((await navBtn.count()) === 0) {
+      record("ui.missing", "No mobile navigation button at 390px wide");
+    } else {
+      await navBtn.click();
+      await page.waitForTimeout(700);
+      const sheet = await page.locator('[role="dialog"]').count();
+      if (sheet === 0) record("ui.broken", "The mobile navigation sheet did not open");
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+}
 
 // ---------------------------------------------------------------------------
 await context.close();

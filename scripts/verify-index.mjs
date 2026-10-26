@@ -94,7 +94,7 @@ console.log("--- register the demo repository");
 // ---------------------------------------------------------------------------
 console.log("\n--- enqueue a full index");
 {
-  const res = await call(jar, "POST", `/api/v1/repositories/${repoId}/index`, {
+  const res = await call(jar, "POST", `/api/v1/repositories/${repoId}/sync`, {
     full_rebuild: true,
   });
   if (res.status !== 202) {
@@ -106,7 +106,7 @@ console.log("\n--- enqueue a full index");
 }
 
 {
-  const again = await call(jar, "POST", `/api/v1/repositories/${repoId}/index`, {
+  const again = await call(jar, "POST", `/api/v1/repositories/${repoId}/sync`, {
     full_rebuild: true,
   });
   again.json?.id === jobId

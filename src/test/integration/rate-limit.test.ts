@@ -11,7 +11,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { vi } from "vitest";
+
 import { getServerEnv } from "@/server/config/env";
+
+// These tests make several serial round trips to a remote Postgres instance.
+// The 5 s default is a latency assertion in disguise and made the suite flaky;
+// the assertions themselves are about limiter arithmetic, not network speed.
+vi.setConfig({ testTimeout: 30_000 });
 
 function loadDotEnv(): void {
   const path = join(process.cwd(), ".env");
