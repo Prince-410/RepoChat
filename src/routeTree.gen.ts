@@ -10,11 +10,16 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppRouteRouteImport } from './routes/app/route'
 import { Route as ChatRouteImport } from './routes/chat'
+import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as ApiV1AskRouteImport } from './routes/api/v1/ask'
 import { Route as ApiV1SessionRouteImport } from './routes/api/v1/session'
+import { Route as AppChatChatIdRouteImport } from './routes/app/chat/$chatId'
+import { Route as ApiV1AuthLogoutRouteImport } from './routes/api/v1/auth/logout'
 import { Route as ApiV1ChatsIndexRouteImport } from './routes/api/v1/chats/index'
 import { Route as ApiV1ChatsChatIdRouteImport } from './routes/api/v1/chats/$chatId'
+import { Route as ApiV1GithubAccountsRouteImport } from './routes/api/v1/github/accounts'
 import { Route as ApiV1GithubCallbackRouteImport } from './routes/api/v1/github/callback'
 import { Route as ApiV1GithubConnectRouteImport } from './routes/api/v1/github/connect'
 import { Route as ApiV1GithubDisconnectRouteImport } from './routes/api/v1/github/disconnect'
@@ -42,10 +47,20 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppRouteRoute = AppRouteRouteImport.update({
+  id: '/app',
+  path: '/app',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChatRoute = ChatRouteImport.update({
   id: '/chat',
   path: '/chat',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRouteRoute,
 } as any)
 const ApiV1AskRoute = ApiV1AskRouteImport.update({
   id: '/api/v1/ask',
@@ -57,6 +72,16 @@ const ApiV1SessionRoute = ApiV1SessionRouteImport.update({
   path: '/api/v1/session',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppChatChatIdRoute = AppChatChatIdRouteImport.update({
+  id: '/chat/$chatId',
+  path: '/chat/$chatId',
+  getParentRoute: () => AppRouteRoute,
+} as any)
+const ApiV1AuthLogoutRoute = ApiV1AuthLogoutRouteImport.update({
+  id: '/api/v1/auth/logout',
+  path: '/api/v1/auth/logout',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1ChatsIndexRoute = ApiV1ChatsIndexRouteImport.update({
   id: '/api/v1/chats/',
   path: '/api/v1/chats/',
@@ -65,6 +90,11 @@ const ApiV1ChatsIndexRoute = ApiV1ChatsIndexRouteImport.update({
 const ApiV1ChatsChatIdRoute = ApiV1ChatsChatIdRouteImport.update({
   id: '/api/v1/chats/$chatId',
   path: '/api/v1/chats/$chatId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1GithubAccountsRoute = ApiV1GithubAccountsRouteImport.update({
+  id: '/api/v1/github/accounts',
+  path: '/api/v1/github/accounts',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1GithubCallbackRoute = ApiV1GithubCallbackRouteImport.update({
@@ -184,10 +214,15 @@ const ApiV1RepositoriesRepositoryIdJobsJobIdRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/app': typeof AppRouteRouteWithChildren
   '/chat': typeof ChatRoute
+  '/app/': typeof AppIndexRoute
   '/api/v1/ask': typeof ApiV1AskRoute
   '/api/v1/session': typeof ApiV1SessionRoute
+  '/app/chat/$chatId': typeof AppChatChatIdRoute
+  '/api/v1/auth/logout': typeof ApiV1AuthLogoutRoute
   '/api/v1/chats/$chatId': typeof ApiV1ChatsChatIdRouteWithChildren
+  '/api/v1/github/accounts': typeof ApiV1GithubAccountsRoute
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
@@ -214,9 +249,13 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
+  '/app': typeof AppIndexRoute
   '/api/v1/ask': typeof ApiV1AskRoute
   '/api/v1/session': typeof ApiV1SessionRoute
+  '/app/chat/$chatId': typeof AppChatChatIdRoute
+  '/api/v1/auth/logout': typeof ApiV1AuthLogoutRoute
   '/api/v1/chats/$chatId': typeof ApiV1ChatsChatIdRouteWithChildren
+  '/api/v1/github/accounts': typeof ApiV1GithubAccountsRoute
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
@@ -243,10 +282,15 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/app': typeof AppRouteRouteWithChildren
   '/chat': typeof ChatRoute
+  '/app/': typeof AppIndexRoute
   '/api/v1/ask': typeof ApiV1AskRoute
   '/api/v1/session': typeof ApiV1SessionRoute
+  '/app/chat/$chatId': typeof AppChatChatIdRoute
+  '/api/v1/auth/logout': typeof ApiV1AuthLogoutRoute
   '/api/v1/chats/$chatId': typeof ApiV1ChatsChatIdRouteWithChildren
+  '/api/v1/github/accounts': typeof ApiV1GithubAccountsRoute
   '/api/v1/github/callback': typeof ApiV1GithubCallbackRoute
   '/api/v1/github/connect': typeof ApiV1GithubConnectRoute
   '/api/v1/github/disconnect': typeof ApiV1GithubDisconnectRoute
@@ -274,10 +318,15 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/app'
     | '/chat'
+    | '/app/'
     | '/api/v1/ask'
     | '/api/v1/session'
+    | '/app/chat/$chatId'
+    | '/api/v1/auth/logout'
     | '/api/v1/chats/$chatId'
+    | '/api/v1/github/accounts'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
     | '/api/v1/github/disconnect'
@@ -304,9 +353,13 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/chat'
+    | '/app'
     | '/api/v1/ask'
     | '/api/v1/session'
+    | '/app/chat/$chatId'
+    | '/api/v1/auth/logout'
     | '/api/v1/chats/$chatId'
+    | '/api/v1/github/accounts'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
     | '/api/v1/github/disconnect'
@@ -332,10 +385,15 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/app'
     | '/chat'
+    | '/app/'
     | '/api/v1/ask'
     | '/api/v1/session'
+    | '/app/chat/$chatId'
+    | '/api/v1/auth/logout'
     | '/api/v1/chats/$chatId'
+    | '/api/v1/github/accounts'
     | '/api/v1/github/callback'
     | '/api/v1/github/connect'
     | '/api/v1/github/disconnect'
@@ -362,10 +420,13 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AppRouteRoute: typeof AppRouteRouteWithChildren
   ChatRoute: typeof ChatRoute
   ApiV1AskRoute: typeof ApiV1AskRoute
   ApiV1SessionRoute: typeof ApiV1SessionRoute
+  ApiV1AuthLogoutRoute: typeof ApiV1AuthLogoutRoute
   ApiV1ChatsChatIdRoute: typeof ApiV1ChatsChatIdRouteWithChildren
+  ApiV1GithubAccountsRoute: typeof ApiV1GithubAccountsRoute
   ApiV1GithubCallbackRoute: typeof ApiV1GithubCallbackRoute
   ApiV1GithubConnectRoute: typeof ApiV1GithubConnectRoute
   ApiV1GithubDisconnectRoute: typeof ApiV1GithubDisconnectRoute
@@ -398,12 +459,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/app': {
+      id: '/app'
+      path: '/app'
+      fullPath: '/app'
+      preLoaderRoute: typeof AppRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/chat': {
       id: '/chat'
       path: '/chat'
       fullPath: '/chat'
       preLoaderRoute: typeof ChatRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/app/': {
+      id: '/app/'
+      path: '/'
+      fullPath: '/app/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRouteRoute
     }
     '/api/v1/ask': {
       id: '/api/v1/ask'
@@ -419,6 +494,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1SessionRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/app/chat/$chatId': {
+      id: '/app/chat/$chatId'
+      path: '/chat/$chatId'
+      fullPath: '/app/chat/$chatId'
+      preLoaderRoute: typeof AppChatChatIdRouteImport
+      parentRoute: typeof AppRouteRoute
+    }
+    '/api/v1/auth/logout': {
+      id: '/api/v1/auth/logout'
+      path: '/api/v1/auth/logout'
+      fullPath: '/api/v1/auth/logout'
+      preLoaderRoute: typeof ApiV1AuthLogoutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/chats/': {
       id: '/api/v1/chats/'
       path: '/api/v1/chats'
@@ -431,6 +520,13 @@ declare module '@tanstack/react-router' {
       path: '/api/v1/chats/$chatId'
       fullPath: '/api/v1/chats/$chatId'
       preLoaderRoute: typeof ApiV1ChatsChatIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/github/accounts': {
+      id: '/api/v1/github/accounts'
+      path: '/api/v1/github/accounts'
+      fullPath: '/api/v1/github/accounts'
+      preLoaderRoute: typeof ApiV1GithubAccountsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/github/callback': {
@@ -583,6 +679,20 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppRouteRouteChildren {
+  AppIndexRoute: typeof AppIndexRoute
+  AppChatChatIdRoute: typeof AppChatChatIdRoute
+}
+
+const AppRouteRouteChildren: AppRouteRouteChildren = {
+  AppIndexRoute: AppIndexRoute,
+  AppChatChatIdRoute: AppChatChatIdRoute,
+}
+
+const AppRouteRouteWithChildren = AppRouteRoute._addFileChildren(
+  AppRouteRouteChildren,
+)
+
 interface ApiV1ChatsChatIdRouteChildren {
   ApiV1ChatsChatIdMessagesStreamRoute: typeof ApiV1ChatsChatIdMessagesStreamRoute
 }
@@ -596,10 +706,13 @@ const ApiV1ChatsChatIdRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AppRouteRoute: AppRouteRouteWithChildren,
   ChatRoute: ChatRoute,
   ApiV1AskRoute: ApiV1AskRoute,
   ApiV1SessionRoute: ApiV1SessionRoute,
+  ApiV1AuthLogoutRoute: ApiV1AuthLogoutRoute,
   ApiV1ChatsChatIdRoute: ApiV1ChatsChatIdRouteWithChildren,
+  ApiV1GithubAccountsRoute: ApiV1GithubAccountsRoute,
   ApiV1GithubCallbackRoute: ApiV1GithubCallbackRoute,
   ApiV1GithubConnectRoute: ApiV1GithubConnectRoute,
   ApiV1GithubDisconnectRoute: ApiV1GithubDisconnectRoute,

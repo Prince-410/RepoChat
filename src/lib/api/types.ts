@@ -76,12 +76,22 @@ export interface GitHubRepositoryOption {
  * `oauth_configured` and `connect_url` are null when the OAuth app is not set
  * up, which is how the UI knows to hide the "Connect GitHub" button rather than
  * offering a link that would fail.
+ *
+ * A session can hold several accounts; `login` is the active one and `accounts`
+ * powers the switcher.
  */
+export interface GitHubAccountSummary {
+  id: string;
+  login: string;
+  active: boolean;
+}
+
 export interface GitHubStatus {
   connected: boolean;
   login: string | null;
   oauth_configured: boolean;
   connect_url: string | null;
+  accounts: GitHubAccountSummary[];
 }
 
 export interface TreeNode {
@@ -163,6 +173,10 @@ export interface ChatSummary {
 export interface ChatDetail {
   id: string;
   title: string;
+  connection_id: string | null;
+  connection_login: string | null;
+  /** False when the chat belongs to an account that is not currently active. */
+  account_active: boolean;
   repository_id: string | null;
   branch: string | null;
   indexed_commit_sha: string | null;

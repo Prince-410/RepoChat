@@ -19,6 +19,7 @@ import type {
   ChatSummary,
   EvidenceScore,
   FileContent,
+  GitHubAccountSummary,
   GitHubRepositoryOption,
   GitHubStatus,
   IndexJob,
@@ -103,6 +104,23 @@ export interface RequestOptions {
 
 export interface StreamHandlers {
   onEvent: (event: AskStreamEvent) => void;
+}
+
+/** The account list the switcher renders, after any activate/remove action. */
+export interface GitHubAccountsResponse {
+  accounts: GitHubAccountSummary[];
+  active_login: string | null;
+  connected: boolean;
+}
+
+export interface GitHubAccountRemoval extends GitHubAccountsResponse {
+  removed_repositories: number;
+  removed_chats: number;
+}
+
+export interface GitHubDisconnectResponse extends GitHubAccountRemoval {
+  disconnected: boolean;
+  login: string | null;
 }
 
 export class ApiClient {
@@ -332,6 +350,18 @@ export class ApiClient {
         `/api/v1/repositories/${encodeURIComponent(id)}/branches`,
         { signal },
       ),
+    add: (
+      input: { owner: string; repo: string } | { githubRepoId: number },
+      signal?: AbortSignal,
+    ) =>
+      this.request<RepositorySummary>("/api/v1/repositories", {
+        method: "POST",
+        body:
+          "githubRepoId" in input
+            ? { github_repo_id: input.githubRepoId }
+            : { owner: input.owner, repo: input.repo },
+        signal,
+      }),
     remove: (id: string, signal?: AbortSignal) =>
       this.request<{ removed: boolean }>(`/api/v1/repositories/${encodeURIComponent(id)}`, {
         method: "DELETE",
@@ -373,8 +403,23 @@ export class ApiClient {
       ),
     status: (signal?: AbortSignal) =>
       this.request<GitHubStatus>("/api/v1/github/status", { signal }),
+    /** Adds another account; the server forces the account chooser when one is already connected. */
+    addAccountUrl: () => this.url("/api/v1/github/connect"),
+    activate: (connectionId: string, signal?: AbortSignal) =>
+      this.request<GitHubAccountsResponse>("/api/v1/github/accounts", {
+        method: "POST",
+        body: { connection_id: connectionId, action: "activate" },
+        signal,
+      }),
+    /** Removes an account together with every repository and chat it owns. */
+    removeAccount: (connectionId: string, signal?: AbortSignal) =>
+      this.request<GitHubAccountRemoval>("/api/v1/github/accounts", {
+        method: "POST",
+        body: { connection_id: connectionId, action: "remove" },
+        signal,
+      }),
     disconnect: (signal?: AbortSignal) =>
-      this.request<{ disconnected: boolean }>("/api/v1/github/disconnect", {
+      this.request<GitHubDisconnectResponse>("/api/v1/github/disconnect", {
         method: "POST",
         signal,
       }),
