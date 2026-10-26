@@ -58,8 +58,9 @@ describe("toStoredMessage", () => {
   });
 
   it("withholds the answer when a stream was interrupted", () => {
-    // The partial text is kept for reference, but `answer` is null so the UI
-    // renders an interruption notice rather than a finished-looking answer.
+    // A legacy or externally written row may still carry text; `answer` is
+    // null regardless so the UI renders an interruption notice rather than a
+    // finished-looking answer. New interrupted streams persist `content: null`.
     const message = toStoredMessage(row({ status: "interrupted" }));
     expect(message.answer).toBeNull();
     expect(message.status).toBe("interrupted");

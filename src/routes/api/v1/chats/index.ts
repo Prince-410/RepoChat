@@ -17,16 +17,23 @@ export const Route = createFileRoute("/api/v1/chats/")({
             ]);
             return ok(await listChats(session.id, pagination(url, 25, 100)));
           },
-        { rateLimitProfile: "read" },
+        { requireGitHub: true, rateLimitProfile: "read" },
       ),
 
       POST: defineRoute(
         "/api/v1/chats",
         ({ ok, readJson, z }) =>
           async ({ request, session }) => {
-            const [{ createChat, listMessages }, { loadRow }] = await Promise.all([
+            const [
+              { createChat, getChatAccount, listMessages },
+              { loadRow },
+              { getActiveConnectionId },
+              { AppError },
+            ] = await Promise.all([
               import("@/server/services/chat/chat-service"),
               import("@/server/services/github/repository-service"),
+              import("@/server/services/github/connection-service"),
+              import("@/server/core/errors"),
             ]);
 
             const body = await readJson(
@@ -37,13 +44,22 @@ export const Route = createFileRoute("/api/v1/chats/")({
               }),
             );
 
+            const connectionId = await getActiveConnectionId(session.id);
+            if (!connectionId) {
+              throw new AppError("GITHUB_PERMISSION_DENIED", {
+                message: "Connect GitHub to continue.",
+                logReason: "no active github account for a new chat",
+              });
+            }
+
             let repositoryId: string | null = null;
             let branch: string | null = null;
             let commitSha: string | null = null;
 
             if (body.repository_id) {
-              // Ownership is checked by loadRow; an id from another session
-              // returns 404 and no chat is created against it.
+              // Ownership and active-account visibility are checked by loadRow;
+              // an id from another session or account returns 404 and no chat is
+              // created against it.
               const repository = await loadRow(session.id, body.repository_id);
               repositoryId = repository.id;
               branch = body.branch ?? repository.selected_branch ?? repository.default_branch;
@@ -51,14 +67,24 @@ export const Route = createFileRoute("/api/v1/chats/")({
             }
 
             const chat = await createChat(session.id, {
+              connectionId,
               repositoryId,
               branch,
               indexedCommitSha: commitSha,
             });
 
-            return ok({ ...chat, messages: await listMessages(session.id, chat.id) }, 201);
+            const account = await getChatAccount(session.id, chat);
+            return ok(
+              {
+                ...chat,
+                connection_login: account.login,
+                account_active: account.isActive,
+                messages: await listMessages(session.id, chat.id),
+              },
+              201,
+            );
           },
-        { rateLimitProfile: "write" },
+        { requireGitHub: true, rateLimitProfile: "write" },
       ),
     },
   },

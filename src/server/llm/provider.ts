@@ -341,6 +341,14 @@ function classifyProviderError(response: Response): AppError {
       logReason: `LLM provider rejected the request (HTTP 400)`,
     });
   }
+  // A 5xx is the provider being temporarily unavailable, not a malformed
+  // request. Classifying it as retryable is what makes the retry loop above
+  // and the indexing worker's backoff actually engage during an outage.
+  if (response.status >= 500) {
+    return new AppError("PROVIDER_UNAVAILABLE", {
+      logReason: `LLM provider returned HTTP ${response.status}`,
+    });
+  }
   return new AppError("PROVIDER_ERROR", {
     logReason: `LLM provider returned HTTP ${response.status}`,
   });

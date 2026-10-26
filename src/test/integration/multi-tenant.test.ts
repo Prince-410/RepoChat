@@ -73,6 +73,7 @@ describe.skipIf(!HAS_DB)("multi-tenant isolation (live database)", () => {
   const owner = { id: "" as string };
   const intruder = { id: "" as string };
   const repositoryIds: string[] = [];
+  const chatIds: string[] = [];
 
   beforeAll(async () => {
     const { createSession } = await import("@/server/core/session");
@@ -84,6 +85,9 @@ describe.skipIf(!HAS_DB)("multi-tenant isolation (live database)", () => {
     const { getDb } = await import("@/server/db/supabase");
     for (const id of repositoryIds) {
       await getDb().from("repositories").delete().eq("id", id).eq("session_id", owner.id);
+    }
+    for (const id of chatIds) {
+      await getDb().from("chats").delete().eq("id", id).eq("session_id", owner.id);
     }
   });
 
@@ -178,5 +182,37 @@ describe.skipIf(!HAS_DB)("multi-tenant isolation (live database)", () => {
       .eq("session_id", owner.id)
       .maybeSingle();
     expect(data).not.toBeNull();
+  });
+
+  it("isolates chats and messages completely between sessions", async () => {
+    const { createChat, loadChat, listChats, listMessages } =
+      await import("@/server/services/chat/chat-service");
+    const repoId = await registerProbe();
+
+    const chat = await createChat(owner.id, {
+      repositoryId: repoId,
+      branch: "main",
+      indexedCommitSha: "deadbeef",
+    });
+    chatIds.push(chat.id);
+
+    // Owner can load chat
+    const loaded = await loadChat(owner.id, chat.id);
+    expect(loaded.id).toBe(chat.id);
+
+    // Intruder cannot load chat (404 semantics)
+    await expect(loadChat(intruder.id, chat.id)).rejects.toMatchObject({
+      code: "CHAT_NOT_FOUND",
+    });
+
+    // Intruder cannot list messages for the chat
+    await expect(listMessages(intruder.id, chat.id)).rejects.toMatchObject({
+      code: "CHAT_NOT_FOUND",
+    });
+
+    // Intruder chat list does not include owner's chat
+    const intruderChats = await listChats(intruder.id, { limit: 50, offset: 0 });
+    const found = intruderChats.items.some((c) => c.id === chat.id);
+    expect(found).toBe(false);
   });
 });

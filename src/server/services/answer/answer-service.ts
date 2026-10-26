@@ -69,6 +69,7 @@ export async function generateAnswer(
         sessionId: request.sessionId,
         repositoryId: request.repositoryId,
         question: request.question,
+        branch: request.branch,
         pathPrefix: request.pathPrefix,
         signal: request.signal,
       },

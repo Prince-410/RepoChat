@@ -55,7 +55,7 @@ export const Route = createFileRoute("/api/v1/ask")({
           },
         // Asking is the most expensive thing this service does: one embedding
         // call plus one completion.
-        { rateLimitProfile: "ask", logClientAddress: true },
+        { requireGitHub: true, rateLimitProfile: "ask", logClientAddress: true },
       ),
     },
   },

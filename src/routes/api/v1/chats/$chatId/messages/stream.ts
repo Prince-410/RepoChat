@@ -38,13 +38,12 @@ export const Route = createFileRoute("/api/v1/chats/$chatId/messages/stream")({
               }),
             );
 
-            // Ownership is checked *before* the stream opens. Once headers are sent the
-            // status is fixed at 200, so a foreign chat id would otherwise come
-            // back as a 200 carrying an error event - indistinguishable from a
-            // failure that happened part-way through an answer.
-            const { loadChat } = await import("@/server/services/chat/chat-service");
-            await loadChat(session.id, params["chatId"]);
-
+            // `streamAnswer` resolves and authorizes the chat, the repository
+            // and the chat's branch before it returns a stream. A foreign chat
+            // or a mismatched repository therefore throws here, while the
+            // response is still a normal error envelope. Once headers are sent
+            // the status is fixed at 200, so a failure after this point can
+            // only be reported as an SSE `error` event.
             const stream = await streamAnswer(
               {
                 sessionId: session.id,
@@ -68,7 +67,7 @@ export const Route = createFileRoute("/api/v1/chats/$chatId/messages/stream")({
               },
             });
           },
-        { rateLimitProfile: "ask", logClientAddress: true },
+        { requireGitHub: true, rateLimitProfile: "ask", logClientAddress: true },
       ),
     },
   },

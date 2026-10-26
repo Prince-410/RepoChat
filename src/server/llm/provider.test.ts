@@ -75,6 +75,44 @@ describe("extractDelta", () => {
   });
 });
 
+describe("LlmClient.complete", () => {
+  it("retries a transient 5xx and returns the successful completion", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: "recovered" } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    const client = new LlmClient(CONFIG, { fetcher: fetcher as unknown as typeof fetch });
+
+    const result = await client.complete(MESSAGES);
+
+    expect(result.text).toBe("recovered");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("classifies a persistent 5xx as PROVIDER_UNAVAILABLE after retrying", async () => {
+    const fetcher = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    const client = new LlmClient(CONFIG, { fetcher: fetcher as unknown as typeof fetch });
+
+    await expect(client.complete(MESSAGES)).rejects.toMatchObject({
+      code: "PROVIDER_UNAVAILABLE",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a rejected credential", async () => {
+    const fetcher = vi.fn(async () => new Response("nope", { status: 401 }));
+    const client = new LlmClient(CONFIG, { fetcher: fetcher as unknown as typeof fetch });
+
+    await expect(client.complete(MESSAGES)).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("LlmClient.stream", () => {
   it("accumulates deltas and returns the complete text", async () => {
     const client = new LlmClient(CONFIG, {

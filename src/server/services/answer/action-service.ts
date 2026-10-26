@@ -95,6 +95,7 @@ export interface ActionRequest {
   repositoryId: string;
   action: AskAction;
   target?: string | undefined;
+  branch?: string | undefined;
   signal?: AbortSignal | undefined;
 }
 
@@ -119,6 +120,7 @@ export async function runAction(request: ActionRequest) {
     sessionId: request.sessionId,
     repositoryId: request.repositoryId,
     question,
+    branch: request.branch,
     pathPrefix,
     signal: request.signal,
   });

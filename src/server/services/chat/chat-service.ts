@@ -1,8 +1,10 @@
 /**
  * Chat and message persistence.
  *
- * Conversations are owned by a session, never by a GitHub identity: a user who
- * disconnects GitHub keeps their chats and answers.
+ * Conversations are owned by a session *and* by the GitHub account they were
+ * created under. The sidebar shows only the active account's chats; a chat from
+ * another account is hidden until that account is switched to. Removing an
+ * account removes its chats.
  *
  * Every message records the repository, branch and **commit SHA** it was
  * answered from. That is what makes a historical answer auditable - if the
@@ -12,10 +14,12 @@
 
 import { AppError } from "../../core/errors";
 import { getDb, requireOk } from "../../db/supabase";
+import { getActiveConnectionId } from "../github/connection-service";
 
 export interface ChatRow {
   id: string;
   session_id: string;
+  connection_id: string | null;
   repository_id: string | null;
   branch: string | null;
   indexed_commit_sha: string | null;
@@ -92,13 +96,22 @@ function asArray(value: unknown): unknown[] {
 
 export async function createChat(
   sessionId: string,
-  input: { repositoryId: string | null; branch: string | null; indexedCommitSha: string | null },
+  input: {
+    connectionId?: string | null;
+    repositoryId: string | null;
+    branch: string | null;
+    indexedCommitSha: string | null;
+  },
 ): Promise<ChatRow> {
   const row = requireOk(
     await getDb()
       .from("chats")
       .insert({
         session_id: sessionId,
+        connection_id:
+          input.connectionId === undefined
+            ? await getActiveConnectionId(sessionId)
+            : input.connectionId,
         repository_id: input.repositoryId,
         branch: input.branch,
         indexed_commit_sha: input.indexedCommitSha,
@@ -111,19 +124,37 @@ export async function createChat(
   return row as unknown as ChatRow;
 }
 
+/**
+ * Chats visible under the active account.
+ *
+ * A null `connection_id` is a conversation from before chats were scoped to an
+ * account; it stays visible rather than disappearing from history, and is not
+ * deleted when any one account is removed.
+ */
 export async function listChats(
   sessionId: string,
   options: { limit: number; offset: number },
 ): Promise<{ items: ChatSummary[]; limit: number; offset: number; total: number }> {
+  const activeId = await getActiveConnectionId(sessionId);
+  if (!activeId) {
+    return { items: [], limit: options.limit, offset: options.offset, total: 0 };
+  }
+
   const db = getDb();
+  const visible = `connection_id.eq.${activeId},connection_id.is.null`;
   const [{ data, error }, { count }] = await Promise.all([
     db
       .from("chats")
       .select("*, repositories(full_name)")
       .eq("session_id", sessionId)
+      .or(visible)
       .order("updated_at", { ascending: false })
       .range(options.offset, options.offset + options.limit - 1),
-    db.from("chats").select("id", { count: "exact", head: true }).eq("session_id", sessionId),
+    db
+      .from("chats")
+      .select("id", { count: "exact", head: true })
+      .eq("session_id", sessionId)
+      .or(visible),
   ]);
 
   if (error) {
@@ -178,6 +209,51 @@ export async function loadChat(sessionId: string, chatId: string): Promise<ChatR
   }
   if (!data) throw new AppError("CHAT_NOT_FOUND");
   return data as unknown as ChatRow;
+}
+
+export interface ChatAccount {
+  connectionId: string | null;
+  login: string | null;
+  /** Null-account chats predate account scoping and stay visible. */
+  isActive: boolean;
+}
+
+/** Which account a chat belongs to, and whether it is the active one. */
+export async function getChatAccount(sessionId: string, chat: ChatRow): Promise<ChatAccount> {
+  const activeId = await getActiveConnectionId(sessionId);
+  if (!chat.connection_id) {
+    return { connectionId: null, login: null, isActive: true };
+  }
+
+  const { data } = await getDb()
+    .from("github_connections")
+    .select("github_login")
+    .eq("id", chat.connection_id)
+    .eq("session_id", sessionId)
+    .maybeSingle();
+
+  return {
+    connectionId: chat.connection_id,
+    login: (data as { github_login: string } | null)?.github_login ?? null,
+    isActive: chat.connection_id === activeId,
+  };
+}
+
+/**
+ * Refuses to continue a chat that belongs to an account which is not active.
+ *
+ * The caller can switch accounts and retry; answering here would mix one
+ * identity's repository access into another identity's conversation.
+ */
+export async function assertChatActive(sessionId: string, chat: ChatRow): Promise<void> {
+  const account = await getChatAccount(sessionId, chat);
+  if (account.isActive) return;
+  throw new AppError("ACCOUNT_SWITCH_REQUIRED", {
+    message: account.login
+      ? `Switch to @${account.login} to continue this conversation.`
+      : "Switch to the account that owns this conversation to continue.",
+    logReason: "chat belongs to an inactive github account",
+  });
 }
 
 export async function listMessages(sessionId: string, chatId: string): Promise<StoredMessage[]> {
@@ -405,20 +481,29 @@ export async function updateAssistantMessage(
   await getDb().from("messages").update(patch).eq("id", messageId).eq("session_id", sessionId);
 }
 
-/** Prior turns, for conversational follow-ups. */
+/**
+ * Prior turns, for conversational follow-ups.
+ *
+ * `excludeMessageId` is the question just persisted for the current request. It
+ * is already represented by the full prompt below, so including it here would
+ * send the same question to the model twice - once as quoted history and once
+ * as the question to answer.
+ */
 export async function recentTurns(
   sessionId: string,
   chatId: string,
   limit: number,
+  excludeMessageId?: string,
 ): Promise<{ role: "user" | "assistant"; content: string }[]> {
-  const { data } = await getDb()
+  let query = getDb()
     .from("messages")
     .select("role, content, status")
     .eq("chat_id", chatId)
     .eq("session_id", sessionId)
-    .eq("status", "complete")
-    .order("created_at", { ascending: false })
-    .limit(limit);
+    .eq("status", "complete");
+  if (excludeMessageId) query = query.neq("id", excludeMessageId);
+
+  const { data } = await query.order("created_at", { ascending: false }).limit(limit);
 
   return ((data ?? []) as { role: "user" | "assistant"; content: string | null }[])
     .filter((row) => typeof row.content === "string" && row.content.length > 0)

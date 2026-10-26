@@ -24,13 +24,15 @@ import { LlmClient, readLlmConfig, type ChatMessage } from "../../llm/provider";
 import { SYSTEM_PROMPT, buildUserPrompt } from "../../llm/prompts";
 import { parseModelAnswer, verifyAnswer, insufficientEvidenceMessage } from "../../llm/citation";
 import { retrieve } from "../../retrieval/service";
-import { loadRow } from "../github/repository-service";
+import { loadRow, type RepositoryRow } from "../github/repository-service";
 import {
   appendUserMessage,
+  assertChatActive,
   createAssistantMessage,
   loadChat,
   recentTurns,
   updateAssistantMessage,
+  type ChatRow,
 } from "../chat/chat-service";
 import { recordDiagnostics } from "../../retrieval/service";
 
@@ -58,10 +60,57 @@ export type StreamEvent =
 
 const HISTORY_TURNS = 6;
 
+/**
+ * Validates the chat/repository binding before any response headers exist.
+ *
+ * A chat records the repository and branch it was created against. Answering it
+ * from a different repository (or from a branch that is not the one actually
+ * indexed) would produce a citation set with false provenance. Both are refused
+ * as a conflict rather than silently substituted.
+ */
+export function resolveChatBranch(
+  chat: Pick<ChatRow, "repository_id" | "branch">,
+  repository: Pick<RepositoryRow, "id" | "selected_branch" | "default_branch">,
+): string {
+  if (chat.repository_id !== null && chat.repository_id !== repository.id) {
+    throw new AppError("CONFLICT", {
+      message: "This chat is bound to a different repository.",
+      logReason: "chat repository does not match the requested repository",
+    });
+  }
+
+  const indexedBranch = repository.selected_branch ?? repository.default_branch;
+  const branch = chat.repository_id === null ? indexedBranch : (chat.branch ?? indexedBranch);
+
+  if (branch !== indexedBranch) {
+    throw new AppError("CONFLICT", {
+      message: "This chat is bound to a branch that is not indexed.",
+      logReason: `chat branch ${branch} but indexed branch is ${indexedBranch}`,
+    });
+  }
+
+  return branch;
+}
+
 export async function streamAnswer(
   request: StreamAskRequest,
   requestId: string,
 ): Promise<ReadableStream<Uint8Array>> {
+  // Resolve and authorize everything that can be refused with a real HTTP
+  // status *before* the stream is created. Once the caller receives 200 and
+  // SSE headers, an error can only be reported as an event.
+  const chat = await loadChat(request.sessionId, request.chatId);
+  // A chat belongs to the account it was created under; continuing it while
+  // another account is active would mix that account's repository access into
+  // the conversation.
+  await assertChatActive(request.sessionId, chat);
+  const repository = await loadRow(request.sessionId, request.repositoryId);
+  const branch = resolveChatBranch(chat, repository);
+  // `null` is not refused here: the established contract reports an unindexed
+  // repository as an SSE `REPOSITORY_NOT_INDEXED` error while recording the
+  // failed assistant turn. Retrieval below performs that check.
+  const commitSha = repository.indexed_commit_sha;
+
   const encoder = new TextEncoder();
 
   return new ReadableStream<Uint8Array>({
@@ -75,23 +124,15 @@ export async function streamAnswer(
       };
 
       let assistantMessageId: string | undefined;
-      let rawText = "";
-      let interrupted = false;
 
       try {
-        // The chat must exist and belong to this session before anything is
-        // written to it.
-        const chat = await loadChat(request.sessionId, request.chatId);
-        const repository = await loadRow(request.sessionId, request.repositoryId);
-        const branch = repository.selected_branch ?? repository.default_branch;
-
         const userMessageId = await appendUserMessage({
           sessionId: request.sessionId,
           chatId: request.chatId,
           content: request.question,
           repositoryId: repository.id,
           branch,
-          commitSha: repository.indexed_commit_sha,
+          commitSha,
         });
 
         assistantMessageId = await createAssistantMessage({
@@ -99,7 +140,7 @@ export async function streamAnswer(
           chatId: request.chatId,
           repositoryId: repository.id,
           branch,
-          commitSha: repository.indexed_commit_sha,
+          commitSha,
         });
 
         send({
@@ -116,6 +157,7 @@ export async function streamAnswer(
           sessionId: request.sessionId,
           repositoryId: request.repositoryId,
           question: request.question,
+          branch,
           pathPrefix: request.pathPrefix,
           signal: request.signal,
         });
@@ -130,7 +172,7 @@ export async function streamAnswer(
           // No evidence means no model call - it would only speculate.
           const answer = {
             answer: insufficientEvidenceMessage(request.question, {
-              hasIndex: Boolean(repository.indexed_commit_sha),
+              hasIndex: true,
               blockCount: 0,
             }),
             citations: [],
@@ -169,11 +211,19 @@ export async function streamAnswer(
 
         const config = readLlmConfig();
         const llm = new LlmClient(config);
-        const history = await recentTurns(request.sessionId, request.chatId, HISTORY_TURNS);
+        // Exclude the question just persisted for this request; it is already
+        // the final user message below, and including it twice biases the model
+        // toward treating it as prior context rather than the question.
+        const history = await recentTurns(
+          request.sessionId,
+          request.chatId,
+          HISTORY_TURNS,
+          userMessageId,
+        );
 
         const messages: ChatMessage[] = [
           { role: "system", content: SYSTEM_PROMPT },
-          ...historyMessages(history, assistantMessageId),
+          ...historyMessages(history),
           {
             role: "user",
             content: buildUserPrompt({
@@ -190,7 +240,8 @@ export async function streamAnswer(
         const completion = await llm.stream(
           messages,
           (delta) => {
-            rawText += delta;
+            // Deltas are raw model output (JSON), for progress only. They are
+            // never persisted as the answer.
             send({ type: "delta", text: delta });
           },
           { temperature: 0.1, maxTokens: 2000, signal: request.signal, jsonMode: true },
@@ -238,38 +289,41 @@ export async function streamAnswer(
         send({ type: "done" });
         controller.close();
       } catch (error) {
-        interrupted = !request.signal.aborted;
+        const aborted = request.signal.aborted;
         const appError = isAppError(error)
           ? error
           : new AppError("INTERNAL_ERROR", { logReason: "unexpected streaming failure" });
+        const code = aborted ? "STREAM_INTERRUPTED" : appError.code;
 
         logger.error("answer.stream_failed", {
           requestId,
           chatId: request.chatId,
-          code: appError.code,
+          code,
           logReason: appError.logReason ?? "unknown",
         });
 
-        // Persist whatever arrived, but never as a finished answer.
+        // A message that did not finish is never given partial content: the
+        // raw delta stream is JSON, not an answer, and storing it would make a
+        // truncated response look like text the model actually produced as a
+        // final result. `status` is the only signal a later reader needs.
         if (assistantMessageId) {
           await updateAssistantMessage(request.sessionId, assistantMessageId, {
-            status: request.signal.aborted ? "interrupted" : "failed",
-            content: rawText.length > 0 ? rawText : null,
-            errorCode: appError.code,
+            status: aborted ? "interrupted" : "failed",
+            content: null,
+            errorCode: code,
           }).catch(() => undefined);
         }
 
         send({
           type: "error",
-          code: appError.code,
-          message: request.signal.aborted ? "The response was interrupted." : appError.message,
+          code,
+          message: aborted ? "The response was interrupted." : appError.message,
         });
         try {
           controller.close();
         } catch {
           /* already closed */
         }
-        void interrupted;
       }
     },
   });
@@ -281,9 +335,7 @@ export async function streamAnswer(
  */
 function historyMessages(
   history: { role: "user" | "assistant"; content: string }[],
-  excludeMessageId: string,
 ): ChatMessage[] {
-  void excludeMessageId;
   return history.slice(-HISTORY_TURNS).map((turn) => ({
     role: turn.role,
     content:

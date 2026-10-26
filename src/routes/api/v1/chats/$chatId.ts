@@ -3,6 +3,10 @@
  *
  * Ownership is re-checked in the service layer for every operation, so a chat
  * id from another session returns 404 rather than 403.
+ *
+ * A chat created under another account is returned with `account_active:
+ * false`, its messages withheld, and the owning login, so a direct link can
+ * offer "Switch to @account" instead of pretending the chat vanished.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
@@ -19,13 +23,20 @@ export const Route = createFileRoute("/api/v1/chats/$chatId")({
         "/api/v1/chats/$chatId",
         ({ ok }) =>
           async ({ session, params }) => {
-            const [{ loadChat, listMessages }] = await Promise.all([
+            const [{ getChatAccount, listMessages, loadChat }] = await Promise.all([
               import("@/server/services/chat/chat-service"),
             ]);
             const chat = await loadChat(session.id, params["chatId"]);
-            return ok({ ...chat, messages: await listMessages(session.id, chat.id) });
+            const account = await getChatAccount(session.id, chat);
+
+            return ok({
+              ...chat,
+              connection_login: account.login,
+              account_active: account.isActive,
+              messages: account.isActive ? await listMessages(session.id, chat.id) : [],
+            });
           },
-        { rateLimitProfile: "read" },
+        { requireGitHub: true, rateLimitProfile: "read" },
       ),
 
       PATCH: defineRoute<ChatParams>(
@@ -38,7 +49,7 @@ export const Route = createFileRoute("/api/v1/chats/$chatId")({
             const body = await readJson(request, z.object({ title: z.string().min(1).max(200) }));
             return ok(await renameChat(session.id, params["chatId"], body.title));
           },
-        { rateLimitProfile: "write" },
+        { requireGitHub: true, rateLimitProfile: "write" },
       ),
 
       DELETE: defineRoute<ChatParams>(
@@ -52,7 +63,7 @@ export const Route = createFileRoute("/api/v1/chats/$chatId")({
             await deleteChat(session.id, params["chatId"]);
             return ok({ deleted: true });
           },
-        { rateLimitProfile: "write" },
+        { requireGitHub: true, rateLimitProfile: "write" },
       ),
     },
   },

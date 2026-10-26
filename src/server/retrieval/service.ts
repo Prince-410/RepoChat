@@ -19,11 +19,18 @@ import {
 } from "./context";
 import { fuse, toEvidenceScore, type FusedChunk, type RetrievedChunk } from "./hybrid";
 import { planQuery, type QueryPlan } from "./query-planner";
+import { assertBranch } from "../services/github/identifiers";
 
 export interface RetrievalRequest {
   sessionId: string;
   repositoryId: string;
   question: string;
+  /**
+   * The branch the caller believes it is asking about. Only one branch is
+   * indexed per repository, so a different branch is refused rather than
+   * silently answered from the wrong snapshot.
+   */
+  branch?: string | undefined;
   /** Restrict to a path prefix, e.g. when the UI targets one file. */
   pathPrefix?: string | undefined;
   signal?: AbortSignal | undefined;
@@ -59,6 +66,7 @@ interface RepositoryRef {
 async function loadIndexedRepository(
   sessionId: string,
   repositoryId: string,
+  requestedBranch: string | undefined,
 ): Promise<RepositoryRef & { branch: string; commitSha: string }> {
   await assertRepositoryOwnership(sessionId, repositoryId);
 
@@ -77,9 +85,24 @@ async function loadIndexedRepository(
   const row = data as RepositoryRef;
   if (!row.indexed_commit_sha) throw new AppError("REPOSITORY_NOT_INDEXED");
 
+  const indexedBranch = row.selected_branch ?? row.default_branch;
+  if (requestedBranch !== undefined) {
+    const branch = assertBranch(requestedBranch);
+    if (branch !== indexedBranch) {
+      // The index holds one branch at a time. Answering from `indexedBranch`
+      // when the caller asked for `branch` would attach citations from a
+      // different snapshot, which is exactly the kind of false provenance this
+      // service must never produce.
+      throw new AppError("CONFLICT", {
+        message: "That branch is not the indexed branch for this repository.",
+        logReason: `requested branch ${branch} but indexed branch is ${indexedBranch}`,
+      });
+    }
+  }
+
   return {
     ...row,
-    branch: row.selected_branch ?? row.default_branch,
+    branch: indexedBranch,
     commitSha: row.indexed_commit_sha,
   };
 }
@@ -102,7 +125,11 @@ export async function retrieve(
   request: RetrievalRequest,
   options: { budget?: ContextBudget; embedder?: Embedder } = {},
 ): Promise<RetrievalResult> {
-  const repository = await loadIndexedRepository(request.sessionId, request.repositoryId);
+  const repository = await loadIndexedRepository(
+    request.sessionId,
+    request.repositoryId,
+    request.branch,
+  );
   const plan = planQuery(request.question);
 
   const pathPrefix = request.pathPrefix ?? plan.pathHint ?? undefined;
