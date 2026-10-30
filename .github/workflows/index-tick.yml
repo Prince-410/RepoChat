@@ -1,0 +1,47 @@
+# Drains the background indexing queue on the Vercel deployment.
+#
+# On serverless platforms (Vercel, Cloudflare Workers) the app runs with
+# INDEX_WORKER_ENABLED=false: lambda instances are frozen between requests, so
+# nothing can drain queue jobs in-process. POST /api/v1/internal/jobs/tick runs
+# one drain step and is idempotent, so calling it on a schedule is the worker.
+# Set INDEX_WORKER_INTERVAL_MS (default 2000ms) to `*/2 * * * *`.
+#
+# Required repository secrets:
+#   VERCEL_PRODUCTION_URL      e.g. https://repo-chat-prince21.vercel.app
+#   INTERNAL_JOB_TICK_SECRET   the value of the INTERNAL_JOB_TICK_SECRET env var
+
+name: index-tick
+
+on:
+  schedule:
+    - cron: "*/2 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: index-tick
+  cancel-in-progress: true
+
+jobs:
+  tick:
+    if: ${{ vars.ENABLE_INDEX_TICK == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Drain index queue
+        run: |
+          if [ -z "${{ secrets.INTERNAL_JOB_TICK_SECRET }}" ]; then
+            echo "INTERNAL_JOB_TICK_SECRET is not configured - skipping."
+            exit 0
+          fi
+          code=$(curl -s -o tick.json -w "%{http_code}" \
+            -X POST "$VERCEL_PRODUCTION_URL/api/v1/internal/jobs/tick" \
+            -H "authorization: Bearer $INTERNAL_JOB_TICK_SECRET" \
+            -H "content-type: application/json" \
+            --max-time 120)
+          echo "tick status: $code"
+          cat tick.json
+          echo; echo
+          # 5xx means the tick endpoint itself failed; retry on the next run.
+          test "$code" -lt 500 || exit 1
+        env:
+          VERCEL_PRODUCTION_URL: ${{ secrets.VERCEL_PRODUCTION_URL }}
+          INTERNAL_JOB_TICK_SECRET: ${{ secrets.INTERNAL_JOB_TICK_SECRET }}
