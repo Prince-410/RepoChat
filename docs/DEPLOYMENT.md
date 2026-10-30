@@ -145,6 +145,45 @@ npm run check:env # every credential, verified against its provider
 
 ## 7. Production
 
+### Vercel
+
+Nitro auto-detects Vercel (`VERCEL=1` during `vercel build`), so no preset is
+pinned in `vite.config.ts`. Working CLI flow:
+
+```sh
+vercel link --yes --project repo-chat
+vercel env add <KEY> production    # every variable from `.env` (values over stdin)
+vercel pull --yes --environment production
+vercel build --prod                # verifies Nitro picked the vercel preset
+vercel deploy --prebuilt --prod
+```
+
+Notes that differ from the Workers path:
+
+- **Secrets** are normal `process.env` here — no Workers bindings. Set each
+  variable through `vercel env add` or the dashboard; values must not be
+  committed.
+- **`INDEX_WORKER_ENABLED=false`** is set on the Vercel project, and the queue
+  is drained by `.github/workflows/index-tick.yml`, a scheduled GitHub Actions
+  job calling `POST /api/v1/internal/jobs/tick` with the
+  `INTERNAL_JOB_TICK_SECRET` bearer token. It needs the repository secrets
+  `VERCEL_PRODUCTION_URL` and `INTERNAL_JOB_TICK_SECRET` and the repo variable
+  `ENABLE_INDEX_TICK=true`, then runs every two minutes (set from
+  `INDEX_WORKER_INTERVAL_MS`).
+- **`FRONTEND_ORIGIN`** must be the production Vercel domain, exactly
+  (e.g. `https://repo-chat-prince21.vercel.app`), for CORS and the OAuth
+  redirect allowlist.
+- **Deployment protection**: leave "Standard Protection" scoped to *preview
+  only* (Project Settings → Deployment Protection). Vercel gates new projects
+  at "all except custom domains", which SSO-blocks the vercel.app production
+  domain and every OAuth callback for real visitors.
+- **Node**: project setting *Node.js Version* should be `24.x` (`26.x` is
+  invalid).
+- The registered OAuth callback URL then becomes
+  `https://repo-chat-prince21.vercel.app/api/v1/github/callback`.
+
+### Cloudflare Workers
+
 `npm run build` emits `.output/` via Nitro. The default preset targets
 **Cloudflare Workers**:
 
