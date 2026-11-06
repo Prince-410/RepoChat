@@ -168,8 +168,8 @@ Notes that differ from the Workers path:
   job calling `POST /api/v1/internal/jobs/tick` with the
   `INTERNAL_JOB_TICK_SECRET` bearer token. It needs the repository secrets
   `VERCEL_PRODUCTION_URL` and `INTERNAL_JOB_TICK_SECRET` and the repo variable
-  `ENABLE_INDEX_TICK=true`, then runs every two minutes (set from
-  `INDEX_WORKER_INTERVAL_MS`).
+  `ENABLE_INDEX_TICK=true`, then runs every five minutes (GitHub's shortest
+  cron interval; `INDEX_WORKER_INTERVAL_MS` applies to the in-process runner).
 - **`FRONTEND_ORIGIN`** must be the production Vercel domain, exactly
   (e.g. `https://repo-chat-prince21.vercel.app`), for CORS and the OAuth
   redirect allowlist.

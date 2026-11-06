@@ -4,7 +4,8 @@
 # INDEX_WORKER_ENABLED=false: lambda instances are frozen between requests, so
 # nothing can drain queue jobs in-process. POST /api/v1/internal/jobs/tick runs
 # one drain step and is idempotent, so calling it on a schedule is the worker.
-# Set INDEX_WORKER_INTERVAL_MS (default 2000ms) to `*/2 * * * *`.
+# GitHub's shortest supported cron interval is five minutes, so this runs at
+# `*/5 * * * *`; INDEX_WORKER_INTERVAL_MS only controls the in-process runner.
 #
 # Required repository secrets:
 #   VERCEL_PRODUCTION_URL      e.g. https://repo-chat-prince21.vercel.app
@@ -14,7 +15,7 @@ name: index-tick
 
 on:
   schedule:
-    - cron: "*/2 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -30,6 +31,10 @@ jobs:
         run: |
           if [ -z "${{ secrets.INTERNAL_JOB_TICK_SECRET }}" ]; then
             echo "INTERNAL_JOB_TICK_SECRET is not configured - skipping."
+            exit 0
+          fi
+          if [ -z "${{ secrets.VERCEL_PRODUCTION_URL }}" ]; then
+            echo "VERCEL_PRODUCTION_URL is not configured - skipping."
             exit 0
           fi
           code=$(curl -s -o tick.json -w "%{http_code}" \
